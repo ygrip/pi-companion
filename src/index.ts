@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { formatAnswers, toQuestions } from "./ask.js";
 import { CompanionBridge } from "./bridge.js";
+import { goalNotice, goalToolFailed } from "./goal-activity.ts";
 import { adminHttpUrl, ensureDaemon } from "./daemon.js";
 import { ProviderQuotaPoller, providerError } from "./provider-status.ts";
 import { automationTool, executeAutomation, type AutomationParams } from "./automation.ts";
@@ -164,6 +165,8 @@ export default function companionExtension(pi: ExtensionAPI) {
     if (message.customType === 'pi-jar.shell' || message.customType === 'pi-jar.subagent') {
       bridge.ingestBackgroundWork(message.customType, message.details);
     }
+    const notice = goalNotice(event.message);
+    if (notice) bridge.emit("goal.status", notice);
     const failure = providerError(event.message);
     if (failure) bridge.emit('provider.error', failure);
   });
@@ -197,7 +200,7 @@ export default function companionExtension(pi: ExtensionAPI) {
     bridge.emit("tool.end", {
       toolCallId: event.toolCallId,
       toolName: event.toolName,
-      isError: event.isError,
+      isError: event.isError || goalToolFailed(event.toolName, event.result?.details),
       result: /(?:^|[._])(?:bash|shell|run|execute|terminal|jar_shell)$/.test(event.toolName.toLowerCase())
         ? shellOutput(resultText(event.result)) : summarize(resultText(event.result), 1200)
     });

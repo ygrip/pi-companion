@@ -476,6 +476,7 @@
     thinking: '∴',
     tool: '$',
     lifecycle: '·',
+    notice: '◎',
     error: '!',
     user: '❯'
   };
@@ -655,6 +656,8 @@
                           {/if}
                         {:else if entry.kind === 'lifecycle'}
                           <span>{entry.title}{entry.body ? ' · ' + entry.body : ''}</span>
+                        {:else if entry.kind === 'notice'}
+                          <pre><b>{entry.title}:</b> {entry.body}</pre>
                         {:else if entry.kind === 'error'}
                           <pre><b>{entry.title}:</b> {entry.body}</pre>
                         {:else if entry.kind === 'thinking'}

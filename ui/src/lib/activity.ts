@@ -1,4 +1,4 @@
-export type ActivityKind = 'assistant' | 'thinking' | 'tool' | 'lifecycle' | 'error' | 'user';
+export type ActivityKind = 'assistant' | 'thinking' | 'tool' | 'lifecycle' | 'notice' | 'error' | 'user';
 
 export type ActivityEntry = {
   id: number;
@@ -89,6 +89,9 @@ function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
       next[index] = { ...current, status, body: result ? current.body + (current.body ? '\n→ ' : '') + result : current.body };
       return next;
     }
+    case 'goal.status':
+      return typeof payload.text === 'string' && payload.text.trim()
+        ? cap([...entries, entry('notice', 'Pi Jar goal', payload.text.slice(0, 2048))]) : entries;
     case 'provider.error':
       return cap([...entries, entry('error', String(payload.title ?? 'Provider error') + ' · ' + String(payload.provider ?? 'unknown'), String(payload.message ?? 'The provider could not complete this request.'))]);
     case 'user.message':

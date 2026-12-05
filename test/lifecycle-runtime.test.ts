@@ -48,6 +48,7 @@ const extension = dataModule(transpile('../src/index.ts')
   .replace('from "./bridge.js"', `from ${JSON.stringify(bridge)}`)
   .replace('from "./daemon.js"', `from ${JSON.stringify(daemon)}`)
   .replace('from "./automation.ts"', `from ${JSON.stringify(new URL('../src/automation.ts', import.meta.url).href)}`)
+  .replace('from "./goal-activity.ts"', `from ${JSON.stringify(new URL('../src/goal-activity.ts', import.meta.url).href)}`)
   .replace('from "./provider-status.ts"', `from ${JSON.stringify(new URL('../src/provider-status.ts', import.meta.url).href)}`));
 
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
@@ -585,4 +586,23 @@ test('model-written titles are saved once and reused on resume without another m
     app.events.session_shutdown({}, ctx);
     delete (globalThis as any).__companionLifecycleTest;
   }
+});
+
+test("goal recovery crosses the paired bridge without sending hidden context or rewriting approval", async () => {
+  const app = await sharedLifecycleSession();
+  try {
+    const message = {
+      customType: "pi-jar.goal-status", display: true, content: "local-only goal description",
+      details: { remote: "No approved verification command for R2." }
+    };
+    app.events.message_end({ message }, app.ctx);
+    assert.deepEqual(app.socket.frames.findLast((frame: any) => frame.event === "goal.status"),
+      { type: "event", event: "goal.status", payload: { text: message.details.remote } });
+    app.events.message_end({ message: { ...message, display: false } }, app.ctx);
+    assert.equal(app.socket.frames.filter((frame: any) => frame.event === "goal.status").length, 1);
+    const text = '/goal check-resume R2 ["go","test","./..."]';
+    app.socket.emit("message", JSON.stringify({ type: "command", command: { type: "prompt", text } }));
+    await nextTurn();
+    assert.deepEqual(app.submissions, [{ text, options: { deliverAs: "followUp", expandPromptTemplates: true } }]);
+  } finally { app.close(); }
 });

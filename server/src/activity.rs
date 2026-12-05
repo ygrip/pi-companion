@@ -71,14 +71,14 @@ impl ActivityLog {
     }
 
     /// Whether anything the agent or its tools produced contains `needle`. What people typed
-    /// into the companion is excluded, so a prompt cannot vouch for a path or URL.
+    /// into the companion and display-only goal notices are excluded as evidence.
     pub fn mentions(&self, needle: &str, kind: MentionKind) -> bool {
         if needle.is_empty() {
             return false;
         }
         self.messages
             .iter()
-            .filter(|message| message.get("event").and_then(Value::as_str) != Some("user.message"))
+            .filter(|message| !matches!(message.get("event").and_then(Value::as_str), Some("user.message" | "goal.status")))
             .any(|message| contains_text(message, needle, kind))
     }
 }
@@ -205,6 +205,9 @@ mod tests {
         log.record(json!({"type":"event","event":"user.message","payload":{"title":"You","text":"show /work/secret.txt"}}));
         assert!(log.mentions("/work/report.html", MentionKind::Path));
         assert!(!log.mentions("/work/secret.txt", MentionKind::Path));
+        log.record(json!({"type":"event","event":"goal.status","payload":{"text":"Review /work/private.txt and http://localhost:4000"}}));
+        assert!(!log.mentions("/work/private.txt", MentionKind::Path));
+        assert!(!log.mentions("http://localhost:4000", MentionKind::Origin));
         assert!(!log.mentions("", MentionKind::Path));
     }
 
