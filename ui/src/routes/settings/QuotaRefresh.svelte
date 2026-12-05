@@ -4,8 +4,7 @@
 
   const eligible = $derived(companion.sessions.filter(session =>
     session.remoteEnabled && session.status !== 'stopped' && !session.readOnly && !session.automationId));
-  let selected = $state('');
-  const sessionId = $derived(eligible.some(session => session.id === selected) ? selected : (eligible[0]?.id ?? ''));
+  const sessionId = $derived(eligible[0]?.id ?? '');
   const canRefresh = $derived(companion.connection === 'online' && sessionId !== '');
   let pending = $state<{ sessionId: string; requestId: string }>();
   let message = $state('');
@@ -75,16 +74,6 @@
 
 <div class="quota-refresh">
   <div class="quota-actions">
-    {#if eligible.length > 1}
-      <label>
-        Shared Pi session
-        <select class="input" value={sessionId} onchange={(event) => { selected = event.currentTarget.value; message = ''; }} disabled={!!pending}>
-          {#each eligible as session (session.id)}
-            <option value={session.id}>{session.name || session.shortTitle || 'Pi session'}</option>
-          {/each}
-        </select>
-      </label>
-    {/if}
     <button type="button" class="btn" onclick={refreshQuota}
       disabled={!canRefresh || !!pending || cooldown?.sessionId === sessionId}>
       {pending ? 'Refreshing provider quota…' : 'Refresh provider quota'}
@@ -99,6 +88,4 @@
   .quota-refresh p { margin: 0; }
   .quota-refresh p:empty { display: none; }
   .quota-actions { display: flex; align-items: end; gap: .65rem; flex-wrap: wrap; }
-  .quota-actions label { display: grid; gap: .25rem; min-width: 0; }
-  .quota-actions select { max-width: 100%; }
 </style>

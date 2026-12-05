@@ -17,7 +17,7 @@ export class BackgroundWorkTracker {
     if ((name === 'jar_shell' || tool === 'pi-jar.shell') && Array.isArray(details.jobs)) {
       const ids = new Set(details.jobs.map(job => object(job).id));
       for (const job of details.jobs) this.upsert(this.shells, job, 'status');
-      for (const id of this.shells.keys()) if (!ids.has(id)) this.shells.delete(id);
+      for (const [id, item] of this.shells) if (!ids.has(id) && item.state === 'running') this.update(this.shells, id, 'stopped');
     }
     if (name === 'jar_delegate' && Array.isArray(details.runs)) {
       for (const raw of details.runs) {
@@ -56,8 +56,13 @@ export class BackgroundWorkTracker {
     const reported = typeof value.startedAt === 'string' ? Date.parse(value.startedAt)
       : typeof value.startedAt === 'number' ? (value.startedAt < 1e12 ? value.startedAt * 1000 : value.startedAt) : NaN;
     // Without a source timestamp, measure from the first active report, not popup opening.
-    const startedAt = Number.isFinite(reported) && reported > 0 ? reported
-      : previous?.state === state ? previous.startedAt : ['running', 'working', 'queued'].includes(state) ? this.now() : undefined;
+    const activeStates = ['running', 'working', 'queued'];
+    let startedAt = previous?.startedAt;
+    if (Number.isFinite(reported) && reported > 0) {
+      startedAt = reported;
+    } else if (activeStates.includes(state) && (!previous || !activeStates.includes(previous.state))) {
+      startedAt = this.now();
+    }
     items.set(id, { id, name: typeof value.name === 'string' ? value.name.slice(0, 120) : previous?.name ?? id, state, ...(startedAt !== undefined ? { startedAt } : {}) });
   }
 
@@ -67,8 +72,8 @@ export class BackgroundWorkTracker {
 
   snapshot(): BackgroundWork {
     return {
-      shells: [...this.shells.values()].filter(item => item.state === 'running').map(item => ({ ...item })),
-      agents: [...this.agents.values()].filter(item => item.state === 'working' || item.state === 'queued').map(item => ({ ...item }))
+      shells: [...this.shells.values()].map(item => ({ ...item })),
+      agents: [...this.agents.values()].map(item => ({ ...item }))
     };
   }
 }

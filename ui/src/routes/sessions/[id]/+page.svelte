@@ -134,8 +134,15 @@
   const session = $derived(companion.session(id));
   const ended = $derived(session?.status === 'stopped');
   const reconnecting = $derived(session?.status === 'reconnecting');
-  const backgroundShells = $derived(ended ? [] : session?.backgroundWork?.shells ?? []);
-  const backgroundAgents = $derived(ended ? [] : session?.backgroundWork?.agents ?? []);
+  const backgroundShells = $derived(session?.backgroundWork?.shells ?? []);
+  const backgroundAgents = $derived(session?.backgroundWork?.agents ?? []);
+  const backgroundItems = $derived([
+    ...backgroundShells.map(item => ({ ...item, kind: 'Shell' as const, icon: 'activity' as const })),
+    ...backgroundAgents.map(item => ({ ...item, kind: 'Subagent' as const, icon: 'brain' as const }))
+  ]);
+  const isBackgroundActive = (item: { state?: string }) => item.state === undefined || ['running', 'working', 'queued'].includes(item.state);
+  const activeBackgroundItems = $derived(backgroundItems.filter(isBackgroundActive));
+  const stoppedBackgroundItems = $derived(backgroundItems.filter(item => !isBackgroundActive(item)));
   const tasks = $derived(session?.tasks ?? []);
   const taskParents = $derived(new Set(tasks.flatMap(task => task.parentId ? [task.parentId] : [])));
   const taskLeaves = $derived(tasks.filter(task => !taskParents.has(task.id)));
@@ -210,6 +217,10 @@
   let backgroundDialog = $state<HTMLDialogElement | null>(null);
   let backgroundOpen = $state(false);
   let backgroundNow = $state(Date.now());
+  let backgroundTab = $state<'active' | 'stopped'>('active');
+  const shownBackgroundItems = $derived(backgroundTab === 'active' ? activeBackgroundItems : stoppedBackgroundItems);
+  let selectedBackgroundKey = $state<{ kind: 'Shell' | 'Subagent'; id: string } | null>(null);
+  const selectedBackgroundItem = $derived(backgroundItems.find(item => item.kind === selectedBackgroundKey?.kind && item.id === selectedBackgroundKey?.id));
   $effect(() => {
     if (companion.connection !== 'online') return;
     backgroundNow = Date.now();
@@ -574,7 +585,7 @@
               <button type="button" class="btn btn-ghost" disabled={!canCompact} onclick={compactSession} title={canCompact ? 'Summarize earlier context without deleting session history' : 'Available when Pi is connected and idle'}><Icon name="activity" size={16} />{session.compacting ? 'Compacting session…' : 'Compact session'}</button>
             {/if}
           {/if}
-          <button type="button" class="btn btn-ghost" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={16} />Background work<span class="badge count quiet">{backgroundShells.length + backgroundAgents.length}</span></button>
+          <button type="button" class="btn btn-ghost" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={16} />Background work<span class="badge count quiet">{activeBackgroundItems.length}</span></button>
           <button type="button" class="btn btn-ghost" onclick={openTasks} aria-haspopup="dialog"><Icon name="plan" size={16} />Tasks<span class="badge count quiet">{completedTasks}/{taskLeaves.length}</span></button>
           <ArchiveSession {session} redirect />
           {#if !ended}<p>Only ended sessions can be archived.</p>{/if}
@@ -601,11 +612,20 @@
       <span class="chip"><span>Started {relativeTime(session.connectedAt)}</span></span>
     </div>
 
-    <dialog class="background-popup" bind:this={backgroundDialog} aria-labelledby="background-title" onclose={() => { backgroundOpen = false; focusSessionMenu(); }}>
+    <dialog class="background-popup" bind:this={backgroundDialog} aria-labelledby="background-title" onclose={() => { backgroundOpen = false; selectedBackgroundKey = null; focusSessionMenu(); }}>
       <header><div><h2 id="background-title">Background work</h2><p>{companion.connection === 'online' ? 'Latest reported activity in this session.' : 'Last reported activity. Reconnect for updates.'}</p></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Close background work" onclick={() => backgroundDialog?.close()}><Icon name="close" /></button></header>
-      {#if backgroundShells.length}<h3>Background shells</h3><ul>{#each backgroundShells as item (item.id)}<li><Icon name="activity" size={16} /><div><strong>{item.name}</strong><code>{item.id}</code><small class="background-elapsed" title="Elapsed since the source start time, or the first active report when no timestamp is provided"><Icon name="clock" size={12} />{elapsedTime(item.startedAt, backgroundNow)}{#if item.startedAt !== undefined}<span>{' elapsed'}</span>{/if}</small></div><span class="background-state">{backgroundStatus(item, 'running')}</span></li>{/each}</ul>{/if}
-      {#if backgroundAgents.length}<h3>Subagents</h3><ul>{#each backgroundAgents as item (item.id)}<li><Icon name="brain" size={16} /><div><strong>{item.name}</strong><code>{item.id}</code><small class="background-elapsed" title="Elapsed since the source start time, or the first active report when no timestamp is provided"><Icon name="clock" size={12} />{elapsedTime(item.startedAt, backgroundNow)}{#if item.startedAt !== undefined}<span>{' elapsed'}</span>{/if}</small></div><span class="background-state">{backgroundStatus(item, 'working')}</span></li>{/each}</ul>{/if}
-      {#if !backgroundShells.length && !backgroundAgents.length}<p class="subtle">No background work is currently reported.</p>{/if}
+      <nav class="background-tabs" aria-label="Background work status">
+        <button type="button" class:active={backgroundTab === 'active'} aria-pressed={backgroundTab === 'active'} onclick={() => backgroundTab = 'active'}>Active <span>{activeBackgroundItems.length}</span></button>
+        <button type="button" class:active={backgroundTab === 'stopped'} aria-pressed={backgroundTab === 'stopped'} onclick={() => backgroundTab = 'stopped'}>Stopped <span>{stoppedBackgroundItems.length}</span></button>
+      </nav>
+      {#if shownBackgroundItems.length}<ul>{#each shownBackgroundItems as item (item.kind + item.id)}<li><button type="button" class="background-item" onclick={() => selectedBackgroundKey = { kind: item.kind, id: item.id }} aria-label="View {item.kind.toLowerCase()} details: {item.name}"><Icon name={item.icon} size={16} /><div><strong>{item.name}</strong><code>{item.id}</code>{#if isBackgroundActive(item)}<small class="background-elapsed" title="Elapsed since the source start time, or the first active report when no timestamp is provided"><Icon name="clock" size={12} />{elapsedTime(item.startedAt, backgroundNow)}{#if item.startedAt !== undefined}<span>{' elapsed'}</span>{/if}</small>{/if}</div><span class="background-state">{backgroundStatus(item, item.kind === 'Shell' ? 'running' : 'working')}</span></button></li>{/each}</ul>
+      {:else}<p class="subtle">No {backgroundTab} background work is currently reported.</p>{/if}
+      {#if selectedBackgroundItem}
+        <section class="background-detail" aria-label="Background work details">
+          <header><div><h3>{selectedBackgroundItem.kind} details</h3><p>Read-only information</p></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Close details" onclick={() => selectedBackgroundKey = null}><Icon name="close" /></button></header>
+          <dl><dt>Name</dt><dd>{selectedBackgroundItem.name}</dd><dt>ID</dt><dd><code>{selectedBackgroundItem.id}</code></dd><dt>State</dt><dd>{backgroundStatus(selectedBackgroundItem, selectedBackgroundItem.kind === 'Shell' ? 'running' : 'working')}</dd><dt>Started</dt><dd>{selectedBackgroundItem.startedAt ? new Date(selectedBackgroundItem.startedAt).toLocaleString() : 'Unknown'}</dd></dl>
+        </section>
+      {/if}
     </dialog>
 
     <dialog class="background-popup task-popup" bind:this={taskDialog} aria-labelledby="tasks-title" onclose={focusSessionMenu}>
@@ -951,8 +971,20 @@
   .background-popup header button { flex: none; min-width: 44px; min-height: 44px; }
   .background-popup h3 { margin: 20px 0 8px; font-size: 0.8rem; color: var(--text-2); }
   .background-popup ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
-  .background-popup li { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); box-shadow: var(--clay-soft); }
-  .background-popup li > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
+  .background-popup li { padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); box-shadow: var(--clay-soft); }
+  .background-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px; border: 0; border-radius: inherit; color: inherit; text-align: left; background: transparent; cursor: pointer; }
+  .background-item:hover { background: var(--surface-3); }
+  .background-item > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
+  .background-tabs { display: flex; gap: 8px; margin: 18px 0 12px; }
+  .background-tabs button { min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); background: var(--surface-2); cursor: pointer; }
+  .background-tabs button.active { border-color: var(--accent-line); color: var(--accent-text); background: var(--accent-soft); }
+  .background-tabs span { margin-left: 5px; font-variant-numeric: tabular-nums; }
+  .background-detail { margin-top: 16px; padding: 14px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); }
+  .background-detail header { align-items: center; }
+  .background-detail h3 { margin: 0; }
+  .background-detail dl { display: grid; grid-template-columns: minmax(70px, auto) 1fr; gap: 8px 12px; margin: 16px 0 0; font-size: .8rem; }
+  .background-detail dt { color: var(--text-2); }
+  .background-detail dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .background-popup strong, .background-popup code { overflow-wrap: anywhere; }
   .background-popup strong { font-size: 0.85rem; }
   .background-popup code { color: var(--text-3); font-size: 0.7rem; }

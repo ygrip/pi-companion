@@ -11,13 +11,16 @@ test('background shells use complete job snapshots and completion notifications'
     { id: 's1', name: 'server', status: 'running' },
     { id: 's2', name: 'test', status: 'exited' }
   ] });
-  assert.deepEqual(tracker.snapshot(), { shells: [{ id: 's1', name: 'server', state: 'running', startedAt }], agents: [] });
+  assert.deepEqual(tracker.snapshot(), { shells: [
+    { id: 's1', name: 'server', state: 'running', startedAt },
+    { id: 's2', name: 'test', state: 'exited' }
+  ], agents: [] });
   tracker.ingest('pi-jar.shell', { events: [{ id: 's1', name: 'server', kind: 'match', status: 'running' }] });
-  assert.equal(tracker.snapshot().shells.length, 1, 'ready is not exited');
+  assert.equal(tracker.snapshot().shells.find(item => item.id === 's1')?.state, 'running', 'ready is not exited');
   tracker.ingest('pi-jar.shell', { events: [{ id: 's1', name: 'server', kind: 'exit', status: 'failed' }] });
-  assert.equal(tracker.snapshot().shells.length, 0);
+  assert.equal(tracker.snapshot().shells.find(item => item.id === 's1')?.state, 'failed');
   tracker.ingest('jar_shell', { jobs: [] });
-  assert.deepEqual(tracker.snapshot().shells, []);
+  assert.deepEqual(tracker.snapshot().shells.find(item => item.id === 's1'), { id: 's1', name: 'server', state: 'failed', startedAt });
 });
 
 test('subagents are merged across batches and settle, resume, pause and stop independently', () => {
@@ -26,12 +29,17 @@ test('subagents are merged across batches and settle, resume, pause and stop ind
   tracker.ingest('jar_delegate', { batch: 'b', runs: [{ index: 0, name: 'reviewer', state: 'queued' }] });
   assert.equal(tracker.snapshot().agents.length, 2);
   tracker.ingest('pi-jar.subagent', { events: [{ key: 'delegate-a-0', turn: 1 }] });
-  assert.deepEqual(tracker.snapshot().agents, [{ id: 'delegate-b-0', name: 'reviewer', state: 'queued', startedAt }]);
+  assert.deepEqual(tracker.snapshot().agents, [
+    { id: 'delegate-a-0', name: 'scout', state: 'idle', startedAt },
+    { id: 'delegate-b-0', name: 'reviewer', state: 'queued', startedAt }
+  ]);
   tracker.ingest('jar_subagent', { key: 'delegate-a-0', action: 'resume', status: 'accepted' });
   assert.equal(tracker.snapshot().agents.length, 2);
   tracker.ingest('pi-jar.subagent', { events: [{ key: 'delegate-a-0', action: 'pause', status: 'completed' }] });
   tracker.ingest('pi-jar.subagent', { events: [{ key: 'delegate-b-0', action: 'stop', status: 'completed', report: { name: 'reviewer', state: 'stopped' } }] });
-  assert.deepEqual(tracker.snapshot().agents, []);
+  assert.deepEqual(tracker.snapshot().agents.map(item => [item.id, item.state]), [
+    ['delegate-a-0', 'paused'], ['delegate-b-0', 'stopped']
+  ]);
 });
 
 test('unrelated or malformed details do not invent active work', () => {
@@ -39,7 +47,7 @@ test('unrelated or malformed details do not invent active work', () => {
   for (const value of [null, 'running', { jobs: [{ id: 1, status: 'running' }] }]) tracker.ingest('jar_shell', value);
   tracker.ingest('bash', { jobs: [{ id: 'fake', status: 'running' }] });
   tracker.ingest('jar_delegate', { batch: 'a', runs: [{ index: 0, state: 'hibernated' }] });
-  assert.deepEqual(tracker.snapshot(), { shells: [], agents: [] });
+  assert.deepEqual(tracker.snapshot(), { shells: [], agents: [{ id: 'delegate-a-0', name: 'delegate-a-0', state: 'hibernated' }] });
 });
 
 test('elapsed starts survive repeated shell snapshots and reset for resumed agent turns', () => {
