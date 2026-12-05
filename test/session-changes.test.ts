@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { sessionChangedPaths } from '../src/session-changes.ts';
 
 function tool(id: string, name: string, args: unknown, isError = false) {
@@ -57,4 +58,23 @@ test('only proven parent-applied subagent files join the session, including part
   const synchronous = tool('stop', 'functions.jar_subagent', { action: 'stop' }, true);
   Object.assign(synchronous[1].message, { details: { applied: ['partial-sync.txt'] } });
   assert.deepEqual(sessionChangedPaths(synchronous, cwd), [resolve(cwd, 'partial-sync.txt')]);
+});
+
+test('native custom transcript messages and Pi path syntax resolve actual changed checkout files', () => {
+  const cwd = resolve('workspace/subdir');
+  const file = resolve(cwd, '../url file.txt');
+  const entries = [
+    { type: 'custom_message', customType: 'pi-jar.subagent', details: { events: [
+      { action: 'stop', report: { applied: ['../applied.txt'], changed: ['not-applied.txt'] } }
+    ] } },
+    ...tool('native-at', 'edit', { path: '@native.txt' }),
+    ...tool('native-space', 'write', { path: 'non\u00a0breaking.txt' }),
+    ...tool('native-url', 'write', { path: pathToFileURL(file).href }),
+    ...tool('external', 'functions.write', { path: '@literal.txt' }),
+    ...tool('invalid-url', 'write', { path: 'file:///bad%00path' }),
+  ];
+  assert.deepEqual(sessionChangedPaths(entries, cwd), [
+    resolve(cwd, '../applied.txt'), resolve(cwd, 'native.txt'), resolve(cwd, 'non breaking.txt'),
+    file, resolve(cwd, '@literal.txt')
+  ]);
 });

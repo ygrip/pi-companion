@@ -501,12 +501,15 @@ async fn ensure_bridgeable_session(state: &AppState, session_id: &str) -> ApiRes
     ensure_pi_connected(state, session_id).await
 }
 
-/// A stopped session has no running Pi to ask, and no agent output that can vouch for new
-/// requests, so nothing is bridged for it until Pi reconnects.
+/// A stopped or reconnecting session has no connected Pi. Do not open new
+/// bridge links or copies using historical agent output until Pi reconnects.
 async fn ensure_pi_connected(state: &AppState, session_id: &str) -> ApiResult<()> {
     let sessions = state.sessions.read().await;
     let session = sessions.get(session_id).ok_or((StatusCode::NOT_FOUND, "Session not found.".to_string()))?;
     let status = session.snapshot.get("status").and_then(Value::as_str);
+    if status == Some("reconnecting") {
+        return Err((StatusCode::CONFLICT, "Pi is reconnecting for this session. Wait for it to reconnect.".into()));
+    }
     if matches!(status, Some("stopped" | "disconnected")) {
         return Err((StatusCode::CONFLICT, "Pi is not connected for this session. Start it again to use the bridge.".into()));
     }

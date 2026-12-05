@@ -10,7 +10,7 @@
   import clayIcon from '../../../assets/automation-clay.svg';
   import AutomationBadge from '#lib/AutomationBadge.svelte';
   import AutomationPagination from '#lib/AutomationPagination.svelte';
-  import { automationDraft, automationTime, automationSchedule, automationNextRun, automationDuration, automationTriggerState, pageItems, runLabels } from '#lib/automations.ts';
+  import { automationDraft, automationTime, automationSchedule, automationNextRun, automationRunTiming, automationTriggerState, pageItems, runLabels } from '#lib/automations.ts';
   import { errorMessage } from '#lib/toast.svelte.ts';
   import type { Automation, AutomationDraft, AutomationRun } from '#lib/types.ts';
   const id = $derived(page.params.id ?? '');
@@ -149,8 +149,8 @@
           <section class="bento-card detail-latest" aria-labelledby="latest-title">
             <div class="detail-section-head"><h2 id="latest-title">Latest run</h2>{#if latest}<AutomationBadge status={latest.status} />{/if}</div>
             {#if latest}
-              <dl class="info-pairs"><div><dt>Started</dt><dd>{automationTime(latest.startedAt)}</dd></div><div><dt>Duration</dt><dd>{automationDuration(latest.startedAt, latest.finishedAt)}</dd></div></dl>
-              <a class="btn detail-result-link" href={'/automations/' + encodeURIComponent(id) + '/runs/' + encodeURIComponent(latest.id)}>{#if latest.status === 'running'}View live output{:else}View run details{/if}<Icon name="chevron" size={16} /></a>
+              <dl class="info-pairs"><div><dt>Started</dt><dd>{automationTime(latest.startedAt)}</dd></div><div><dt>Duration</dt><dd>{automationRunTiming(latest).duration}</dd></div></dl>
+              <a class="btn detail-result-link" href={'/automations/' + encodeURIComponent(id) + '/runs/' + encodeURIComponent(latest.id)}>{#if latest.status === 'running'}View run status{:else}View run details{/if}<Icon name="chevron" size={16} /></a>
             {:else}
               <p class="detail-empty-title">No runs recorded</p>
               <p class="automation-note">Run now starts the saved steps. Run details show captured output and the final status.</p>
@@ -184,7 +184,7 @@
           {#if !history.total}
             <div class="automation-empty"><Icon name="activity" size={28} />{#if runs.length}<h2>No runs with this status</h2><p>Select another status to find a run.</p>{:else}<h2>No runs recorded</h2><p>Choose Run now to start a run and capture its output.</p>{/if}</div>
           {:else}
-            <div class="routine-table clay"><table aria-label="Run history"><thead><tr><th scope="col">Started</th><th scope="col">Duration</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Open result</span></th></tr></thead><tbody>{#each history.items as run (run.id)}<tr><td class="title-cell"><a class="row-link" href={'/automations/' + encodeURIComponent(id) + '/runs/' + encodeURIComponent(run.id)}>{automationTime(run.startedAt)}</a></td><td data-label="Duration">{automationDuration(run.startedAt, run.finishedAt)}</td><td class="status-cell"><AutomationBadge status={run.status} /></td><td class="arrow-cell" aria-hidden="true"><span class="row-arrow"><Icon name="chevron" size={16} /></span></td></tr>{/each}</tbody></table></div>
+            <div class="routine-table clay"><table aria-label="Run history"><thead><tr><th scope="col">Started</th><th scope="col">Duration</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Open result</span></th></tr></thead><tbody>{#each history.items as run (run.id)}<tr><td class="title-cell"><a class="row-link" href={'/automations/' + encodeURIComponent(id) + '/runs/' + encodeURIComponent(run.id)}>{automationTime(run.startedAt)}</a></td><td data-label="Duration">{automationRunTiming(run).duration}</td><td class="status-cell"><AutomationBadge status={run.status} /></td><td class="arrow-cell" aria-hidden="true"><span class="row-arrow"><Icon name="chevron" size={16} /></span></td></tr>{/each}</tbody></table></div>
           {/if}
         </div>
         <AutomationPagination page={history.page} pages={history.pages} total={history.total} onchange={value => currentPage = value} />

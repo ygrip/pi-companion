@@ -1,4 +1,4 @@
-export type SessionStatus = 'active' | 'idle' | 'stopped';
+export type SessionStatus = 'active' | 'idle' | 'reconnecting' | 'stopped';
 
 export type AutomationAction =
   | { type: 'command'; command: string; args: string[]; cwd?: string; timeoutSeconds?: number }
@@ -71,7 +71,8 @@ export type Session = {
   effort?: string | null;
   telemetry?: SessionTelemetry;
   remoteEnabled: boolean;
-  commands?: { name: string; description?: string; source: 'extension' | 'prompt' | 'skill' }[];
+  compacting?: boolean;
+  commands?: { name: string; description?: string; source: 'native' | 'extension' | 'prompt' | 'skill' }[];
   readOnly?: boolean;
   automationId?: string;
   automationRunId?: string;

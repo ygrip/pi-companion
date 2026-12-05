@@ -142,3 +142,75 @@ test('actual connection store preserves pairing/drafts safety and handles recove
     }
   }
 });
+
+test('session refresh replays newer websocket changes without repeated notifications', async () => {
+  const { Companion } = await import(dataModule(source));
+  const store = new Companion();
+  const saved = { id: 's', status: 'idle', remoteEnabled: true, connectedAt: '2026-12-05T10:00:00Z' };
+  store.sessions = [saved];
+  let response!: (data: unknown) => void;
+  store.request = () => new Promise(resolve => { response = resolve; });
+  let notifications = 0;
+  store.onSessionChange = () => { notifications++; };
+  const first = store.refreshSessions();
+  assert.equal(store.refreshSessions(), first, 'overlapping resyncs coalesce');
+  store.handle({ type: 'session.update', sessionId: 's', patch: { status: 'active', asks: [{ requestId: 'new' }] } });
+  store.handle({ type: 'session.removed', sessionId: 'old' });
+  response({ sessions: [saved, { ...saved, id: 'old' }] });
+  await first;
+  assert.equal(store.session('s').status, 'active');
+  assert.equal(store.pendingAsks('s'), 1);
+  assert.equal(store.session('old'), null);
+  assert.equal(notifications, 1);
+});
+
+test('history failure preserves buffered live Activity and late history cannot restore an archived feed', async () => {
+  const { Companion } = await import(dataModule(source));
+  const store = new Companion();
+  let finish!: (result: unknown) => void;
+  let fail!: (error: Error) => void;
+  store.request = () => new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+  const frame = (seq: number, delta: string) => ({ type: 'event', event: 'assistant.delta', seq, payload: { kind: 'text', delta } });
+  const pending = store.loadActivity('s');
+  store.handleBridge('s', frame(1, 'First.'));
+  fail(new Error('HTTP 500'));
+  await assert.rejects(pending, /HTTP 500/);
+  store.handleBridge('s', frame(2, ' Second.'));
+  assert.equal(store.activity.s[0].body, 'First. Second.');
+  const late = store.loadActivity('s');
+  store.handle({ type: 'session.removed', sessionId: 's' });
+  finish({ seq: 2, messages: [frame(2, 'Stale')] });
+  await late;
+  assert.equal(store.activity.s, undefined);
+});
+
+test('composer only accepts matching final Pi receipts, never a queued server acknowledgement', async () => {
+  const { Companion } = await import(dataModule(source));
+  const store = new Companion();
+  store.sessions = [{ id: 's', status: 'idle', remoteEnabled: true }];
+  store.connection = 'online';
+  let sent: any;
+  store.live.send = (data: string) => { sent = JSON.parse(data); return true; };
+  let done = false;
+  const pending = store.submitCommand('s', { type: 'prompt', text: 'Keep draft until confirmed' });
+  void pending.then(() => { done = true; });
+  assert.equal(sent.command.type, 'prompt');
+  const requestId = sent.requestId;
+  assert.equal(typeof requestId, 'string');
+  store.handle({ type: 'command.receipt', sessionId: 's', requestId, status: 'queued' });
+  store.handleBridge('different', { type: 'event', event: 'command.result', payload: { requestId, status: 'accepted' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(done, false);
+  store.handleBridge('s', { type: 'event', event: 'command.result', payload: { requestId, status: 'accepted' } });
+  assert.equal((await pending).status, 'accepted');
+
+  const rejected = store.submitCommand('s', { type: 'plan', text: 'Draft' });
+  store.handle({ type: 'command.receipt', sessionId: 's', requestId: sent.requestId, status: 'rejected', message: 'Pi bridge offline' });
+  assert.deepEqual(await rejected, { status: 'rejected', message: 'Pi bridge offline' });
+  const uncertain = store.submitCommand('s', { type: 'steer', text: 'Draft' });
+  store.finishPendingCommands();
+  assert.equal((await uncertain).status, 'unknown');
+  store.handleBridge('s', { type: 'event', event: 'quota.refresh.result', payload: { requestId: 'q', status: 'cooldown', retryAt: 'later' } });
+  assert.deepEqual(store.quotaRefreshResult('s', 'q'), { requestId: 'q', status: 'cooldown', retryAt: 'later' });
+  assert.equal(store.activity.s, undefined, 'control responses do not enter Activity');
+});

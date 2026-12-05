@@ -71,14 +71,14 @@ impl ActivityLog {
     }
 
     /// Whether anything the agent or its tools produced contains `needle`. What people typed
-    /// into the companion and display-only goal notices are excluded as evidence.
+    /// into the companion and display-only goal and command notices are excluded as evidence.
     pub fn mentions(&self, needle: &str, kind: MentionKind) -> bool {
         if needle.is_empty() {
             return false;
         }
         self.messages
             .iter()
-            .filter(|message| !matches!(message.get("event").and_then(Value::as_str), Some("user.message" | "goal.status")))
+            .filter(|message| !matches!(message.get("event").and_then(Value::as_str), Some("user.message" | "goal.status" | "command.notice" | "session.compaction")))
             .any(|message| contains_text(message, needle, kind))
     }
 }
@@ -206,6 +206,8 @@ mod tests {
         assert!(log.mentions("/work/report.html", MentionKind::Path));
         assert!(!log.mentions("/work/secret.txt", MentionKind::Path));
         log.record(json!({"type":"event","event":"goal.status","payload":{"text":"Review /work/private.txt and http://localhost:4000"}}));
+        log.record(json!({"type":"event","event":"command.notice","payload":{"text":"Session: /work/name.txt"}}));
+        assert!(!log.mentions("/work/name.txt", MentionKind::Path));
         assert!(!log.mentions("/work/private.txt", MentionKind::Path));
         assert!(!log.mentions("http://localhost:4000", MentionKind::Origin));
         assert!(!log.mentions("", MentionKind::Path));

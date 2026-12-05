@@ -89,6 +89,15 @@ function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
       next[index] = { ...current, status, body: result ? current.body + (current.body ? '\n→ ' : '') + result : current.body };
       return next;
     }
+    case 'command.notice':
+      return typeof payload.text === 'string' && payload.text.trim()
+        ? cap([...entries, entry('notice', 'Pi command', payload.text.slice(0, 2048))]) : entries;
+    case 'session.compaction': {
+      const titles = { running: 'Compacting session…', completed: 'Session compacted', failed: 'Session compaction did not finish' } as const;
+      const state: unknown = payload.state;
+      return state === 'running' || state === 'completed' || state === 'failed'
+        ? cap([...entries, entry(state === 'failed' ? 'error' : 'notice', titles[state])]) : entries;
+    }
     case 'goal.status':
       return typeof payload.text === 'string' && payload.text.trim()
         ? cap([...entries, entry('notice', 'Pi Jar goal', payload.text.slice(0, 2048))]) : entries;

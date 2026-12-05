@@ -7,6 +7,7 @@ import { TelemetryRelay } from "./telemetry.js";
 import { PopupRelay } from "./popup.js";
 import { BackgroundWorkTracker } from "./background-work.js";
 import { gitChangesError, readGitChanges } from "./git-changes.js";
+import { nativeCommands, splitSlash } from "./remote-commands.ts";
 import { sessionChangedPaths } from "./session-changes.js";
 import { normalizeTasks, sessionTasks } from "./session-tasks.js";
 import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY } from "./title.js";
@@ -43,7 +44,10 @@ export class CompanionBridge implements AskChannel {
   private retryDelay = 1000;
   private lastWarning = "";
   private tempFiles: TempFile[] = [];
-  private asks = new Map<string, { request: AskRequest; settle: (answers: AskAnswers | null) => void }>();
+  private asks = new Map<string, { request: AskRequest; settle: (answers: AskAnswers | null | undefined) => void }>();
+  private pendingSubmission?: { requestId: string; text: string; timer: ReturnType<typeof setTimeout> };
+  private compacting = false;
+  private shareEpoch = 0;
   private pendingDeletes = new Map<string, { resolve: (result: { ok: boolean; error?: string }) => void; timer: NodeJS.Timeout }>();
   private snapshot: SessionSnapshot = {
     id: "",
@@ -56,7 +60,8 @@ export class CompanionBridge implements AskChannel {
     asks: []
   };
 
-  constructor(private readonly pi: ExtensionAPI, readonly sessionId: string = randomUUID()) {
+  constructor(private readonly pi: ExtensionAPI, readonly sessionId: string = randomUUID(),
+    private readonly refreshQuota?: (ctx: ExtensionContext) => Promise<{ status: "updated" | "cooldown" | "unavailable" | "failed"; retryAt?: string }>) {
     this.snapshot.id = sessionId;
   }
 
@@ -149,9 +154,13 @@ export class CompanionBridge implements AskChannel {
       telemetry: this.telemetry.snapshot(ctx),
       tasks: this.projectedTasks(ctx),
       // Expose only executable slash commands, not local source paths or credentials.
-      commands: (this.pi.getCommands?.() ?? []).slice(0, 500).map(command => ({
-        name: command.name, description: command.description?.slice(0, 500), source: command.source
-      }))
+      commands: [
+        ...nativeCommands.filter(command => command.name === "compact" ? typeof ctx.compact === "function"
+          : command.name === "name" ? typeof this.pi.setSessionName === "function" : true),
+        ...(this.pi.getCommands?.() ?? []).filter(command => !nativeCommands.some(native => command.name === native.name)).slice(0, 500).map(command => ({
+          name: command.name, description: command.description?.slice(0, 500), source: command.source
+        }))
+      ]
     };
     const patch: Partial<SessionSnapshot> = {};
     for (const key of Object.keys(next) as Array<keyof typeof next>) {
@@ -204,6 +213,7 @@ export class CompanionBridge implements AskChannel {
   }
 
   setRemoteEnabled(remoteEnabled: boolean) {
+    if (this.snapshot.remoteEnabled !== remoteEnabled) this.shareEpoch++;
     this.snapshot.remoteEnabled = remoteEnabled;
     this.snapshot.status = remoteEnabled ? (this.ctx?.isIdle() === false ? "active" : "idle") : "stopped";
     this.send({ type: "session.update", session: { remoteEnabled, status: this.snapshot.status } });
@@ -219,7 +229,8 @@ export class CompanionBridge implements AskChannel {
     this.restoreStatus = undefined;
     if (this.metadataTimer) clearInterval(this.metadataTimer);
     this.metadataTimer = undefined;
-    for (const entry of [...this.asks.values()]) entry.settle(null);
+    for (const entry of [...this.asks.values()]) entry.settle(undefined);
+    this.clearSubmission();
     for (const pending of this.pendingDeletes.values()) {
       clearTimeout(pending.timer);
       pending.resolve({ ok: false, error: "Session sharing ended." });
@@ -330,6 +341,8 @@ export class CompanionBridge implements AskChannel {
   }
 
   close() {
+    this.shareEpoch++;
+    this.clearSubmission();
     this.closed = true;
     this.restoreDialogs?.();
     this.restoreDialogs = undefined;
@@ -359,10 +372,11 @@ export class CompanionBridge implements AskChannel {
    */
   ask(input: AskInput, signal?: AbortSignal) {
     const request: AskRequest = { ...input, requestId: randomUUID(), createdAt: new Date().toISOString() };
-    return new Promise<AskAnswers | null>(resolve => {
-      if (!this.isActivated() || !this.snapshot.remoteEnabled || signal?.aborted) return resolve(null);
+    return new Promise<AskAnswers | null | undefined>(resolve => {
+      if (signal?.aborted) return resolve(null);
+      if (!this.isActivated() || !this.snapshot.remoteEnabled) return resolve(undefined);
       const onAbort = () => settle(null);
-      const settle = (answers: AskAnswers | null) => {
+      const settle = (answers: AskAnswers | null | undefined) => {
         if (!this.asks.delete(request.requestId)) return;
         signal?.removeEventListener("abort", onAbort);
         this.publishAsks();
@@ -422,23 +436,28 @@ export class CompanionBridge implements AskChannel {
     const command = message.command;
     switch (command.type) {
       case "prompt":
-        // Pi also counts startup handlers as busy; explicit delivery avoids a race
-        // between a remote submit and a run starting after the dashboard refreshed.
-        await this.pi.sendUserMessage(command.text, { deliverAs: "followUp", expandPromptTemplates: true });
-        break;
       case "steer":
-        await this.pi.sendUserMessage(command.text, { deliverAs: "steer", expandPromptTemplates: true });
+        await this.submit(command.text, command.type === "steer" ? "steer" : "followUp", message.requestId);
         break;
       case "abort":
         this.ctx?.abort();
         break;
       case "plan":
-        let planPrompt = "/plan";
-        if (command.text?.trim()) planPrompt += " " + command.text.trim();
-        await this.pi.sendUserMessage(planPrompt, { deliverAs: "followUp" });
+        await this.submit(`/plan${command.text?.trim() ? " " + command.text.trim() : ""}`, "followUp", message.requestId);
         break;
+      case "compact":
+        this.compact(command.instructions ?? "", message.requestId);
+        break;
+      case "quota_refresh": {
+        if (typeof command.requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(command.requestId) || !this.ctx) break;
+        const epoch = this.shareEpoch;
+        let outcome: Awaited<ReturnType<NonNullable<CompanionBridge["refreshQuota"]>>> = { status: "unavailable" };
+        try { outcome = await this.refreshQuota?.(this.ctx) ?? outcome; } catch { outcome = { status: "failed" }; }
+        if (epoch === this.shareEpoch && this.snapshot.remoteEnabled && !this.closed) this.emit("quota.refresh.result", { requestId: command.requestId, ...outcome });
+        break;
+      }
       case "git_diff":
-        await this.sendGitDiff(Boolean(command.staged), command.worktree, command.requestId);
+        await this.sendGitDiff(Boolean(command.staged), command.worktree, command.requestId, command.scope);
         break;
       case "popup_input":
         this.popups.input(command.popupId, command.data);
@@ -455,10 +474,109 @@ export class CompanionBridge implements AskChannel {
     }
   }
 
-  private async sendGitDiff(staged: boolean, worktree?: string, requestId?: string) {
+  private receipt(requestId: string | undefined, status: "accepted" | "rejected", message?: string) {
+    if (requestId && /^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) this.emit("command.result", { requestId, status, message });
+    else if (status === "rejected" && message) this.emit("command.notice", { text: message });
+  }
+
+  private clearSubmission() {
+    if (this.pendingSubmission) clearTimeout(this.pendingSubmission.timer);
+    this.pendingSubmission = undefined;
+  }
+
+  /** Text is accepted only when Pi's lifecycle observes it, not on socket enqueue. */
+  observePrompt(text: string) {
+    const pending = this.pendingSubmission;
+    if (!pending || pending.text.trim() !== text.trim()) return;
+    this.clearSubmission();
+    this.receipt(pending.requestId, "accepted");
+  }
+
+  private async submit(text: string, deliverAs: "followUp" | "steer", requestId?: string) {
+    if (typeof text !== "string" || !text.trim() || this.compacting) {
+      this.receipt(requestId, "rejected", this.compacting ? "Wait for session compaction to finish." : "There is no text to send.");
+      return;
+    }
+    const slash = splitSlash(text);
+    if (slash) {
+      if (slash.name === "compact") { this.compact(slash.args, requestId); return; }
+      if (slash.name === "name") {
+        if (!slash.args || slash.args.length > 120 || /[\x00-\x1f\x7f]/.test(slash.args) || typeof this.pi.setSessionName !== "function") {
+          this.receipt(requestId, "rejected", "Enter /name followed by a session name (up to 120 characters).");
+          return;
+        }
+        this.pi.setSessionName(slash.args);
+        this.setName(slash.args);
+        this.receipt(requestId, "accepted");
+        return;
+      }
+      if (slash.name === "session") {
+        this.emit("command.notice", { text: `Session: ${this.snapshot.shortTitle} · Model: ${this.snapshot.mainModel ?? "not selected"} · ${this.snapshot.status}` });
+        this.receipt(requestId, "accepted");
+        return;
+      }
+      if (!(this.pi.getCommands?.() ?? []).some(command => command.name === slash.name)) {
+        this.receipt(requestId, "rejected", slash.name === "plan" ? "No /plan command is registered on this Pi session."
+          : "That slash command is not available in Companion. Use the slash-command picker to see supported commands.");
+        return;
+      }
+    }
+    if (requestId && !slash && this.pendingSubmission) {
+      this.receipt(requestId, "rejected", "Pi has not yet picked up the previous message. Check Activity before retrying.");
+      return;
+    }
+    if (requestId && !slash) this.pendingSubmission = {
+      requestId, text, timer: setTimeout(() => this.clearSubmission(), 30_000)
+    };
+    try {
+      // Pi's extension API returns void. For normal text, never treat that as
+      // model admission. Registered slash handlers can finish without a model
+      // turn; acknowledge dispatch, not completion, in that case.
+      await this.pi.sendUserMessage(text, { deliverAs, expandPromptTemplates: true });
+      if (slash) this.receipt(requestId, "accepted", "Command sent to Pi.");
+    } catch {
+      if (this.pendingSubmission?.requestId === requestId) this.clearSubmission();
+      this.receipt(requestId, "rejected", "Pi could not accept this message.");
+    }
+  }
+
+  private compact(instructions: string, requestId?: string) {
+    const ctx = this.ctx;
+    if (!ctx || typeof ctx.compact !== "function" || !ctx.isIdle() || ctx.hasPendingMessages?.() || this.compacting) {
+      this.receipt(requestId, "rejected", "Compaction needs an idle Pi session with no queued messages.");
+      return;
+    }
+    this.compacting = true;
+    this.snapshot.compacting = true;
+    this.send({ type: "session.update", session: { compacting: true } });
+    this.emit("session.compaction", { state: "running" });
+    const finish = (state: "completed" | "failed") => {
+      if (!this.compacting) return;
+      this.compacting = false;
+      this.snapshot.compacting = false;
+      this.send({ type: "session.update", session: { compacting: false } });
+      this.emit("session.compaction", { state });
+      this.invalidateContext();
+      this.refreshMetadata();
+    };
+    try {
+      ctx.compact({
+        customInstructions: typeof instructions === "string" ? instructions.trim().slice(0, 2000) || undefined : undefined,
+        onComplete: () => finish("completed"),
+        onError: () => finish("failed")
+      });
+      this.receipt(requestId, "accepted");
+    } catch {
+      finish("failed");
+      this.receipt(requestId, "rejected", "Pi could not start compaction.");
+    }
+  }
+
+  private async sendGitDiff(staged: boolean, worktree?: string, requestId?: string, scope?: "session" | "worktree") {
     try {
       const cwd = this.ctx?.cwd ?? process.cwd();
-      const paths = sessionChangedPaths(this.ctx?.sessionManager?.getEntries?.() ?? [], cwd);
+      const manager = this.ctx?.sessionManager;
+      const paths = scope === "worktree" ? undefined : sessionChangedPaths(manager?.getBranch?.() ?? manager?.getEntries?.() ?? [], cwd);
       const changes = await readGitChanges(cwd, staged, worktree, paths);
       this.send({ type: "git.diff", staged, requestId, ...changes });
     } catch (error) {

@@ -61,6 +61,8 @@ const CLOSE_REVOKED: u16 = 4003;
 /// Wrong pairing codes tolerated per window before every open invitation is withdrawn.
 const CODE_FAILURE_LIMIT: usize = 10;
 const CODE_FAILURE_WINDOW_SECS: u64 = 600;
+const BRIDGE_RECONNECT_GRACE: Duration = Duration::from_secs(30);
+const BROWSER_RECEIPT_CAPACITY: usize = 64;
 
 use config::{Settings, StoredDevice};
 
@@ -75,6 +77,8 @@ struct Kick {
 struct AppState {
     automations: Arc<Mutex<automation::Store>>,
     sessions: Arc<RwLock<HashMap<String, Session>>>,
+    /// Identity of each disconnected epoch; lock after sessions to fence cleanup.
+    reconnect_epochs: Arc<Mutex<HashMap<String, Arc<()>>>>,
     files: Arc<RwLock<HashMap<String, Vec<TempFile>>>>,
     /// Recent feed per session so reconnecting browsers can catch up.
     activity: Arc<RwLock<activity::ActivityStore>>,
@@ -113,6 +117,7 @@ impl AppState {
         Self {
             automations: Arc::new(Mutex::new(automation::Store::default())),
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            reconnect_epochs: Arc::new(Mutex::new(HashMap::new())),
             files: Arc::new(RwLock::new(HashMap::new())),
             activity: Arc::new(RwLock::new(activity::ActivityStore::default())),
             usage: Arc::new(Mutex::new(usage::Store::default())),
@@ -180,6 +185,8 @@ struct DeviceView {
 struct BrowserEnvelope {
     #[serde(rename = "sessionId")]
     session_id: String,
+    #[serde(rename = "requestId", default)]
+    request_id: Option<String>,
     command: Value,
 }
 
@@ -615,6 +622,7 @@ async fn delete_session(state: &AppState, session_id: &str, remote: bool) -> Api
     }
     let remote_enabled = session.snapshot.get("remoteEnabled").and_then(Value::as_bool) == Some(true);
     sessions.remove(session_id);
+    state.reconnect_epochs.lock().await.remove(session_id);
     state.activity.write().await.remove(session_id);
     state.bridge.lock().await.revoke_session(session_id);
     // Keep the lock through publication so a concurrent registration cannot be followed
@@ -639,6 +647,7 @@ async fn auto_archive(state: &AppState) {
         .map(|(id,_)| id.clone()).collect();
     for id in ids {
         let session = sessions.remove(&id).unwrap();
+        state.reconnect_epochs.lock().await.remove(&id);
         state.activity.write().await.remove(&id);
         state.bridge.lock().await.revoke_session(&id);
         broadcast(state, serde_json::json!({"type":"session.removed","sessionId":id,"remoteEnabled":session.snapshot.get("remoteEnabled").and_then(Value::as_bool)==Some(true)}));
@@ -1028,25 +1037,24 @@ async fn delete_file_remote(
 async fn delete_temp_file(state: &AppState, session_id: &str, file_id: &str) -> ApiResult<()> {
     check_session_id(session_id)?;
     require_interactive_session(state, session_id).await?;
-    let file = {
+    {
+        // Keep the exact metadata registered until disk deletion succeeds. An
+        // I/O error must leave a repeatable delete, not an orphaned disk file.
         let mut files = state.files.write().await;
         let session_files = files.get_mut(session_id)
             .ok_or((StatusCode::NOT_FOUND, "Temporary file not found.".into()))?;
         let index = session_files.iter().position(|f| f.id == file_id)
             .ok_or((StatusCode::NOT_FOUND, "Temporary file not found.".into()))?;
-        session_files.remove(index)
-    };
-
-    let expected_root = state.temp_root.join(session_id);
-    let path = PathBuf::from(&file.path);
-    if !path.starts_with(&expected_root) {
-        return Err((StatusCode::FORBIDDEN, "Refusing to delete outside the session sandbox.".into()));
-    }
-
-    match fs::remove_file(&path).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(internal_error(error)),
+        let path = PathBuf::from(&session_files[index].path);
+        if !path.starts_with(state.temp_root.join(session_id)) {
+            return Err((StatusCode::FORBIDDEN, "Refusing to delete outside the session sandbox.".into()));
+        }
+        match fs::remove_file(&path).await {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(internal_error(error)),
+        }
+        session_files.remove(index);
     }
 
     notify_session_files(state, session_id).await;
@@ -1137,6 +1145,7 @@ async fn browser_socket(socket: WebSocket, state: AppState, device_id: Option<St
     let mut kicks = state.kick_tx.subscribe();
     let mut shutdown = state.shutdown_tx.subscribe();
     let (close_tx, mut close_rx) = mpsc::unbounded_channel::<(u16, &'static str)>();
+    let (receipt_tx, mut receipt_rx) = mpsc::channel::<Value>(BROWSER_RECEIPT_CAPACITY);
     if let Some(id) = &device_id {
         set_device_connection(&state, id, 1).await;
     }
@@ -1162,6 +1171,10 @@ async fn browser_socket(socket: WebSocket, state: AppState, device_id: Option<St
                         let _ = sender.send(Message::Close(Some(frame))).await;
                     }
                     break;
+                }
+                receipt = receipt_rx.recv() => {
+                    let Some(receipt) = receipt else { break };
+                    if sender.send(Message::Text(receipt.to_string().into())).await.is_err() { break; }
                 }
                 event = events.recv() => match event {
                     Ok(value) => {
@@ -1197,7 +1210,11 @@ async fn browser_socket(socket: WebSocket, state: AppState, device_id: Option<St
             message = receiver.next() => match message {
                 Some(Ok(Message::Text(text))) => {
                     last_received = tokio::time::Instant::now();
-                    forward_browser_command(&state, &text, remote).await;
+                    if let Some(receipt) = forward_browser_command(&state, &text, remote).await {
+                        // Do not turn one slow tab into an unbounded queue or
+                        // silently drop a receipt on an otherwise live socket.
+                        if receipt_tx.try_send(receipt).is_err() { break; }
+                    }
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => { last_received = tokio::time::Instant::now(); }
@@ -1223,23 +1240,56 @@ async fn browser_socket(socket: WebSocket, state: AppState, device_id: Option<St
     }
 }
 
-async fn forward_browser_command(state: &AppState, text: &str, remote: bool) {
-    let Ok(envelope) = serde_json::from_str::<BrowserEnvelope>(text) else { return };
+async fn forward_browser_command(state: &AppState, text: &str, remote: bool) -> Option<Value> {
+    let envelope = serde_json::from_str::<BrowserEnvelope>(text).ok()?;
+    if envelope.request_id.as_ref().is_some_and(|id| {
+        id.is_empty() || id.len() > 128
+            || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
+            || !valid_session_id(&envelope.session_id)
+    }) {
+        return None; // malformed correlation IDs are never echoed or forwarded
+    }
+    let receipt = |queued: bool| {
+        envelope.request_id.as_ref().map(|request_id| {
+            let mut receipt = serde_json::json!({
+                "type": "command.receipt", "sessionId": envelope.session_id, "requestId": request_id,
+                "status": if queued { "queued" } else { "rejected" },
+            });
+            if !queued {
+                // Same answer for foreign, absent, closed or read-only sessions.
+                // In particular, never echo the prompt or draft being rejected.
+                receipt["message"] = Value::String("Session is unavailable for this command.".into());
+            }
+            receipt
+        })
+    };
     let sessions = state.sessions.read().await;
-    let Some(session) = sessions.get(&envelope.session_id) else { return };
+    let Some(session) = sessions.get(&envelope.session_id) else { return receipt(false) };
     if remote && session.snapshot.get("remoteEnabled").and_then(Value::as_bool) != Some(true) {
-        return;
+        return receipt(false);
     }
     if session.snapshot.get("readOnly").and_then(Value::as_bool) == Some(true)
-        && !matches!(envelope.command.get("type").and_then(Value::as_str), Some("ask_answer" | "ask_cancel")) { return; }
-    let Some(command_tx) = &session.command_tx else { return };
-    if command_tx.send(serde_json::json!({ "type": "command", "command": envelope.command.clone() })).is_err() { return; }
-    // Show what was sent on every open companion (and after a reload), not just the sender's tab.
+        && !matches!(envelope.command.get("type").and_then(Value::as_str), Some("ask_answer" | "ask_cancel")) {
+        return receipt(false);
+    }
+    if envelope.request_id.is_some()
+        && matches!(session.snapshot.get("status").and_then(Value::as_str), Some("stopped" | "disconnected" | "reconnecting")) {
+        return receipt(false);
+    }
+    let Some(command_tx) = &session.command_tx else { return receipt(false) };
+    let mut command = serde_json::json!({ "type": "command", "command": envelope.command.clone() });
+    if let Some(ref request_id) = envelope.request_id {
+        command["requestId"] = Value::String(request_id.clone());
+    }
+    if command_tx.send(command).is_err() { return receipt(false); }
+    // Keep the user activity ordered with the routed command. The receipt only
+    // describes a daemon queue handoff, never Pi acceptance or execution.
     if let Some(entry) = activity::user_message(&envelope.command) {
         let mut log = state.activity.write().await;
         let message = log.record(&envelope.session_id, entry);
         broadcast(state, serde_json::json!({ "type": "bridge.event", "sessionId": envelope.session_id, "message": message }));
     }
+    receipt(true)
 }
 
 async fn bridge_ws(
@@ -1270,6 +1320,7 @@ async fn bridge_socket(socket: WebSocket, session_id: String, state: AppState) {
         }
     });
 
+    let mut registered = false;
     let mut last_received = tokio::time::Instant::now();
     let mut liveness = tokio::time::interval(Duration::from_secs(15));
     loop {
@@ -1299,10 +1350,17 @@ async fn bridge_socket(socket: WebSocket, session_id: String, state: AppState) {
         }
         match value.get("type").and_then(Value::as_str) {
             Some("register") => {
-                let snapshot = value.get("session").cloned().unwrap_or(Value::Null);
+                // Pi registers once per socket. A retired socket cannot
+                // reclaim ownership by issuing a second registration.
+                if registered { continue; }
+                let Some(snapshot) = value.get("session").filter(|s| {
+                    s.get("id").and_then(Value::as_str) == Some(session_id.as_str())
+                }).cloned() else { break };
+                registered = true;
                 {
                     let mut sessions = state.sessions.write().await;
                     sessions.insert(session_id.clone(), Session { snapshot: snapshot.clone(), command_tx: Some(command_tx.clone()) });
+                    state.reconnect_epochs.lock().await.remove(&session_id);
                     broadcast(&state, serde_json::json!({ "type": "session.register", "session": snapshot }));
                 }
                 cache_session_usage(&state, &session_id).await;
@@ -1349,7 +1407,10 @@ async fn bridge_socket(socket: WebSocket, session_id: String, state: AppState) {
             _ => {
                 // Hold the log lock while publishing so seq order matches broadcast order.
                 let mut log = state.activity.write().await;
-                let message = if activity::is_activity(&value) { log.record(&session_id, value) } else { value };
+                let message = if activity::is_activity(&value)
+                    && !matches!(value.get("event").and_then(Value::as_str), Some("command.result" | "quota.refresh.result")) {
+                    log.record(&session_id, value)
+                } else { value };
                 broadcast(&state, serde_json::json!({
                     "type": "bridge.event",
                     "sessionId": session_id,
@@ -1359,44 +1420,90 @@ async fn bridge_socket(socket: WebSocket, session_id: String, state: AppState) {
         }
     }
 
-    let stopped = {
-        let mut sessions = state.sessions.write().await;
-        if let Some(session) = sessions.get_mut(&session_id)
-            && session.command_tx.as_ref().is_some_and(|tx| tx.same_channel(&command_tx)) {
-            if let Some(snapshot) = session.snapshot.as_object_mut() {
-                snapshot.insert("status".into(), Value::String("stopped".into()));
-                snapshot.insert("disconnectedAt".into(), Value::from(now_secs()));
-            }
-            session.command_tx = None;
-            // No Pi, no bridge: links die with the connection and are never revived on reconnect.
-            state.bridge.lock().await.revoke_session(&session_id);
-            broadcast(&state, serde_json::json!({
-                "type": "session.update", "sessionId": session_id, "patch": { "status": "stopped" }
-            }));
-            true
-        } else { false }
+    send_task.abort();
+    if let Some(epoch) = mark_bridge_disconnected(&state, &session_id, &command_tx).await {
+        cache_session_usage(&state, &session_id).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(BRIDGE_RECONNECT_GRACE).await;
+            finish_bridge_disconnect(&state, &session_id, &epoch).await;
+        });
+    }
+}
+
+async fn mark_bridge_disconnected(
+    state: &AppState,
+    session_id: &str,
+    ownership: &mpsc::UnboundedSender<Value>,
+) -> Option<Arc<()>> {
+    let mut sessions = state.sessions.write().await;
+    let session = sessions.get_mut(session_id)?;
+    if !session.command_tx.as_ref().is_some_and(|tx| tx.same_channel(ownership)) {
+        return None;
+    }
+    let epoch = Arc::new(());
+    session.command_tx = None;
+    state.reconnect_epochs.lock().await.insert(session_id.to_string(), epoch.clone());
+
+    // A deliberate stop reported before closing is different from a socket
+    // loss, and remains stopped. A connection loss alone proves neither.
+    let stopped = session.snapshot.get("status").and_then(Value::as_str) == Some("stopped");
+    let patch = if stopped {
+        let at = now_secs();
+        session.snapshot["disconnectedAt"] = Value::from(at);
+        serde_json::json!({ "status": "stopped", "disconnectedAt": at })
+    } else {
+        session.snapshot["status"] = Value::String("reconnecting".into());
+        serde_json::json!({ "status": "reconnecting" })
     };
-    send_task.abort();
-    if !stopped { return; }
-    cache_session_usage(&state, &session_id).await;
+    // Bridge links die with the socket, even while the session can reconnect.
+    state.bridge.lock().await.revoke_session(session_id);
+    broadcast(state, serde_json::json!({
+        "type": "session.update", "sessionId": session_id, "patch": patch,
+    }));
+    Some(epoch)
+}
 
-    let cleanup_state = state.clone();
-    let cleanup_session = session_id.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        let reconnected = cleanup_state
-            .sessions
-            .read()
-            .await
-            .get(&cleanup_session)
-            .and_then(|session| session.command_tx.as_ref())
-            .is_some();
-        if reconnected { return; }
-        cleanup_state.files.write().await.remove(&cleanup_session);
-        let _ = fs::remove_dir_all(cleanup_state.temp_root.join(&cleanup_session)).await;
-    });
+async fn finish_bridge_disconnect(state: &AppState, session_id: &str, epoch: &Arc<()>) {
+    let mut sessions = state.sessions.write().await;
+    let Some(session) = sessions.get_mut(session_id) else { return };
+    {
+        let mut epochs = state.reconnect_epochs.lock().await;
+        if session.command_tx.is_some() || !epochs.get(session_id).is_some_and(|current| Arc::ptr_eq(current, epoch)) {
+            return;
+        }
+        epochs.remove(session_id);
+    }
+    if session.snapshot.get("status").and_then(Value::as_str) != Some("stopped") {
+        let at = now_secs();
+        session.snapshot["status"] = Value::String("stopped".into());
+        session.snapshot["disconnectedAt"] = Value::from(at);
+        broadcast(state, serde_json::json!({
+            "type": "session.update", "sessionId": session_id,
+            "patch": { "status": "stopped", "disconnectedAt": at },
+        }));
+    }
 
-    send_task.abort();
+    // Detach only this epoch's directory while the session and file maps
+    // are fenced. Delete the detached path after unlocking so a replacement
+    // can register and create a fresh directory without its files being hit.
+    let mut files = state.files.write().await;
+    let dir = state.temp_root.join(session_id);
+    let retired = state.temp_root.join(format!(".retired-{}", Uuid::new_v4()));
+    let renamed = match fs::rename(&dir, &retired).await {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return, // preserve the file map for a later explicit retry
+    };
+    if files.remove(session_id).is_some_and(|previous| !previous.is_empty()) {
+        broadcast(state, serde_json::json!({
+            "type": "files.update", "sessionId": session_id, "files": [],
+        }));
+    }
+    drop(files);
+    drop(sessions);
+    if renamed {
+        let _ = fs::remove_dir_all(retired).await;
+    }
 }
 
 async fn require_remote_session(state: &AppState, session_id: &str) -> ApiResult<()> {

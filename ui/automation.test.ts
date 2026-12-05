@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { automationDraft, automationTime, automationDuration, automationSchedule, automationNextRun, pageItems, parseAutomationDraft } from './src/lib/automations.ts';
+import { automationDraft, automationTime, automationDuration, automationRunTiming, runLabels, runOutcomeDescriptions, automationSchedule, automationNextRun, pageItems, parseAutomationDraft } from './src/lib/automations.ts';
 import { matchingSlashCommands } from './src/lib/slash-commands.ts';
 import { adfHtml, resultSections, safeResultLink, structuredResult } from './src/lib/automation-result.ts';
 
@@ -80,4 +80,22 @@ test('ADF uses an allowlist and preserves tables, marks and links', () => {
 test('automation timestamps accept epoch seconds and milliseconds', () => {
   assert.equal(automationTime(1700000000), automationTime(1700000000000));
   assert.equal(automationTime(null), 'In progress');
+});
+
+
+test('run status descriptions distinguish all daemon outcomes', () => {
+  assert.deepEqual(runLabels, { running: 'Running', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped', skipped: 'Skipped' });
+  assert.match(runOutcomeDescriptions.running, /still active/);
+  assert.match(runOutcomeDescriptions.succeeded, /completed successfully/);
+  assert.match(runOutcomeDescriptions.failed, /did not complete successfully/);
+  assert.match(runOutcomeDescriptions.stopped, /not started were not run/);
+  assert.match(runOutcomeDescriptions.skipped, /precondition.*main actions did not run.*Finalizers may still have run/);
+});
+
+test('an Ended timestamp does not imply success or appear while a run is active', () => {
+  assert.deepEqual(automationRunTiming({ status: 'running', startedAt: 100, finishedAt: null }), { endedAt: null, duration: 'In progress' });
+  for (const status of ['succeeded', 'failed', 'stopped', 'skipped'] as const) {
+    assert.deepEqual(automationRunTiming({ status, startedAt: 100, finishedAt: 165 }), { endedAt: automationTime(165), duration: '1m 5s' });
+    assert.deepEqual(automationRunTiming({ status, startedAt: 100, finishedAt: null }), { endedAt: 'Not recorded', duration: 'Not recorded' });
+  }
 });

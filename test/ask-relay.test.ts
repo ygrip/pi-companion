@@ -10,25 +10,25 @@ class FakeChannel implements AskChannel {
   readonly signals: Array<AbortSignal | undefined> = [];
   /** Questions withdrawn by their AbortSignal (tool ended, dialog answered locally). */
   withdrawn = 0;
-  private pending = new Map<number, (answers: AskAnswers | null) => void>();
+  private pending = new Map<number, (answers: AskAnswers | null | undefined) => void>();
 
   ask(request: AskInput, signal?: AbortSignal) {
     const index = this.published.length;
     this.published.push(request);
     this.signals.push(signal);
-    const { promise, resolve } = Promise.withResolvers<AskAnswers | null>();
+    const { promise, resolve } = Promise.withResolvers<AskAnswers | null | undefined>();
     signal?.addEventListener("abort", () => { this.withdrawn++; resolve(null); }, { once: true });
     this.pending.set(index, resolve);
     return promise;
   }
 
-  answer(answers: AskAnswers | null) {
+  answer(answers: AskAnswers | null | undefined) {
     const index = this.pending.keys().next().value;
     assert.notEqual(index, undefined, "a question is waiting");
     this.answerAt(index!, answers);
   }
 
-  answerAt(index: number, answers: AskAnswers | null) {
+  answerAt(index: number, answers: AskAnswers | null | undefined) {
     const settle = this.pending.get(index);
     assert.ok(settle, "the requested question is waiting");
     this.pending.delete(index);
@@ -294,4 +294,18 @@ describe("relayed ctx.ui dialogs", () => {
     channel.answer({ answer: ["zzz"] });
     assert.equal(await choice, undefined);
   });
+});
+
+it("withdraws the remote half on unshare without answering the terminal dialog", async () => {
+  const channel = new FakeChannel();
+  const { ui, open } = stackedDialogUi();
+  const restore = relayDialogs(ui, channel, new ToolDialogRelay(channel));
+  try {
+    const native = ui.confirm("Approval", "Run the exact check?");
+    channel.answer(undefined);
+    await Promise.resolve();
+    assert.equal(open[0]?.signal.aborted, false);
+    open[0]?.answer(true);
+    assert.equal(await native, true);
+  } finally { restore?.(); }
 });

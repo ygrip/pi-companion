@@ -5,6 +5,7 @@
   import Icon, { type IconName } from '#lib/Icon.svelte';
   import { companion } from '#lib/companion.svelte.ts';
   import DevicePermissions from '#lib/DevicePermissions.svelte';
+  import QuotaRefresh from './QuotaRefresh.svelte';
   import { theme, type ThemePreference } from '#lib/theme.svelte.ts';
   import { errorMessage, toasts } from '#lib/toast.svelte.ts';
   import type { Settings, SettingsResponse } from '#lib/types.ts';
@@ -229,6 +230,7 @@
         <p class="subtle">Snapshots are saved on your computer. Closing or archiving a session does not erase them. Account limits refresh about every 5 minutes while a shared Pi session is running.</p>
         <p class="subtle">“Not reported” means the provider supplied no window, not 0% used. Weekly tokens and estimated cost accumulate observed usage across retained sessions, from Monday 00:00 UTC. The first saved report includes that session’s known totals; later reports add only new usage. These estimates are not your bill.</p>
       </div>
+      <QuotaRefresh />
       {#if companion.connection !== 'online'}
         <p class="usage-notice" role="status">Your computer is disconnected. Any snapshots shown below are saved reports, not live readings.</p>
       {/if}

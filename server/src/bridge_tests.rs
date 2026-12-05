@@ -630,7 +630,7 @@ async fn a_link_request_that_raced_unsharing_and_resharing_cannot_mint() {
 }
 
 #[tokio::test]
-async fn stopping_pi_ends_links_and_blocks_bridging_until_it_reconnects() {
+async fn losing_pi_ends_links_and_blocks_bridging_during_reconnect_grace() {
     let state = test_state();
     let local_addr = serve(local_router(state.clone())).await;
     let local = local_router(state.clone());
@@ -644,7 +644,7 @@ async fn stopping_pi_ends_links_and_blocks_bridging_until_it_reconnects() {
     assert_eq!(send(&remote, get(&path, Some("null"), None)).await.0, StatusCode::OK);
 
     drop(pi);
-    eventually("the session to stop", async || state.sessions.read().await["stopping"].snapshot["status"] == json!("stopped")).await;
+    eventually("the session to enter reconnect grace", async || state.sessions.read().await["stopping"].snapshot["status"] == json!("reconnecting")).await;
     assert_eq!(state.bridge.lock().await.len(), 0, "stopping Pi ends every link");
     assert_eq!(send(&remote, get(&path, Some("null"), None)).await.0, StatusCode::NOT_FOUND);
 
@@ -962,7 +962,7 @@ async fn a_file_copy_in_flight_when_the_session_is_unshared_or_pi_stops_is_not_k
     // Pi stops while the copy runs.
     let (held, pending) = fetch_held_before_recording(&state, remote.clone(), fetch(), "late-share").await;
     drop(pi);
-    eventually("the session to stop", async || state.sessions.read().await["late-share"].snapshot["status"] == json!("stopped")).await;
+    eventually("the session to enter reconnect grace", async || state.sessions.read().await["late-share"].snapshot["status"] == json!("reconnecting")).await;
     drop(held);
     assert_eq!(pending.await.unwrap().0, StatusCode::CONFLICT);
     assert!(session_files(&state, "late-share").await.is_empty());

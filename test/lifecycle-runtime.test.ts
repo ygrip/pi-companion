@@ -41,6 +41,7 @@ const bridge = dataModule(transpile('../src/bridge.ts')
   .replace('from "./git-changes.js"', `from ${JSON.stringify(new URL('../src/git-changes.ts', import.meta.url).href)}`)
   .replace('from "./session-changes.js"', `from ${JSON.stringify(new URL('../src/session-changes.ts', import.meta.url).href)}`)
   .replace('from "./session-tasks.js"', `from ${JSON.stringify(new URL('../src/session-tasks.ts', import.meta.url).href)}`)
+  .replace('from "./remote-commands.ts"', `from ${JSON.stringify(new URL('../src/remote-commands.ts', import.meta.url).href)}`)
   .replace('from "./title.js"', `from ${JSON.stringify(new URL('../src/title.ts', import.meta.url).href)}`));
 const extension = dataModule(transpile('../src/index.ts')
   .replace('from "typebox"', `from ${JSON.stringify(import.meta.resolve('typebox'))}`)
@@ -162,16 +163,18 @@ async function sharedLifecycleSession() {
   const { default: install } = await import(extension);
   const events: Record<string, (event: any, ctx: any) => any> = {};
   const commands: Record<string, any> = {};
+  const bus: Record<string, (value: unknown) => void> = {};
+  const compactions: any[] = [];
   const submissions: Array<{ text: string; options: any }> = [];
   let idle = true;
   const ctx: any = {
-    cwd: '/project/demo', hasUI: true, isIdle: () => idle,
+    cwd: '/project/demo', hasUI: true, isIdle: () => idle, compact: (options: any) => compactions.push(options),
     ui: { notify() {}, select: async () => undefined, confirm: async () => false,
       input: async () => undefined, custom: async () => undefined, setStatus() {} }
   };
   install({
-    getSessionName: () => undefined, getCommands: () => [], appendEntry() {},
-    events: { on() {}, emit() {} },
+    getSessionName: () => undefined, getCommands: () => [{ name: "plan", source: "extension" }, { name: "goal", source: "extension" }], appendEntry() {},
+    events: { on(name: string, fn: (value: unknown) => void) { bus[name] = fn; }, emit() {} },
     on: (name: string, handler: any) => { events[name] = handler; },
     registerCommand: (name: string, command: any) => { commands[name] = command; },
     registerTool() {},
@@ -187,7 +190,7 @@ async function sharedLifecycleSession() {
   socket.readyState = 1;
   socket.emit('open');
   return {
-    events, ctx, socket, submissions,
+    events, ctx, socket, submissions, bus, compactions,
     setIdle(value: boolean) { idle = value; },
     close() {
       events.session_shutdown({}, ctx);
@@ -239,6 +242,7 @@ for (const command of [
         app.socket.emit('message', JSON.stringify({ type: 'command', command }));
         await nextTurn();
       }
+      if (command.type === "plan") assert.ok(app.submissions.every(submission => submission.options.expandPromptTemplates));
       assert.deepEqual(app.submissions.map(submission => ({ text: submission.text, delivery: submission.options?.deliverAs })), [
         { text: command.expected, delivery: command.delivery },
         { text: command.expected, delivery: command.delivery }
@@ -596,6 +600,8 @@ test("goal recovery crosses the paired bridge without sending hidden context or 
       details: { remote: "No approved verification command for R2." }
     };
     app.events.message_end({ message }, app.ctx);
+    assert.equal(app.socket.frames.filter((frame: any) => frame.event === "goal.status").length, 0);
+    app.bus["companion:goal-status"]({ text: message.details.remote, hidden: "not forwarded" });
     assert.deepEqual(app.socket.frames.findLast((frame: any) => frame.event === "goal.status"),
       { type: "event", event: "goal.status", payload: { text: message.details.remote } });
     app.events.message_end({ message: { ...message, display: false } }, app.ctx);
@@ -604,5 +610,44 @@ test("goal recovery crosses the paired bridge without sending hidden context or 
     app.socket.emit("message", JSON.stringify({ type: "command", command: { type: "prompt", text } }));
     await nextTurn();
     assert.deepEqual(app.submissions, [{ text, options: { deliverAs: "followUp", expandPromptTemplates: true } }]);
+  } finally { app.close(); }
+});
+
+test("native compact is capability advertised, rejects busy sessions and reports actual outcome", async () => {
+  const app = await sharedLifecycleSession();
+  const send = (requestId: string, text: string) => app.socket.emit("message", JSON.stringify({ type: "command", requestId, command: { type: "prompt", text } }));
+  try {
+    assert.ok(app.socket.frames.some((frame: any) => frame.session?.commands?.some((command: any) => command.name === "compact" && command.source === "native")));
+    app.setIdle(false);
+    send("busy-compact-1", "/compact");
+    await nextTurn();
+    assert.equal(app.compactions.length, 0);
+    assert.equal(app.socket.frames.findLast((frame: any) => frame.event === "command.result").payload.status, "rejected");
+    app.setIdle(true);
+    send("idle-compact-1", "/compact Keep the decisions");
+    await nextTurn();
+    assert.equal(app.compactions[0]?.customInstructions, "Keep the decisions");
+    assert.equal(app.submissions.length, 0, "native slash command does not enter model chat");
+    assert.equal(app.socket.frames.findLast((frame: any) => frame.event === "session.compaction").payload.state, "running");
+    app.compactions[0].onComplete();
+    assert.equal(app.socket.frames.findLast((frame: any) => frame.event === "session.compaction").payload.state, "completed");
+    send("unsupported-1", "/reload");
+    await nextTurn();
+    assert.equal(app.submissions.length, 0);
+    assert.equal(app.socket.frames.findLast((frame: any) => frame.event === "command.result").payload.status, "rejected");
+  } finally { app.close(); }
+});
+
+test("normal text has no positive receipt before Pi observes the prompt", async () => {
+  const app = await sharedLifecycleSession();
+  const receipt = () => app.socket.frames.findLast((frame: any) => frame.event === "command.result" && frame.payload?.requestId === "fixture-message-1");
+  try {
+    app.socket.emit("message", JSON.stringify({ type: "command", requestId: "fixture-message-1", command: { type: "prompt", text: "Keep my draft" } }));
+    await nextTurn();
+    assert.equal(receipt(), undefined);
+    app.events.before_agent_start({ messageType: "user", prompt: "Other message" }, app.ctx);
+    assert.equal(receipt(), undefined);
+    app.events.before_agent_start({ messageType: "user", prompt: "Keep my draft" }, app.ctx);
+    assert.equal(receipt().payload.status, "accepted");
   } finally { app.close(); }
 });
