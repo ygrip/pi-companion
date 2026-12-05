@@ -6,7 +6,7 @@ it("session_start restores only a recorded per-session opt-in", async () => {
   const source = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
   const start = source.split('pi.on("session_start"')[1].split('pi.on("session_info_changed"')[0];
   assert.match(start, /bridge\.close\(\)/);
-  assert.match(start, /bridge = new CompanionBridge\(pi, ctx\.sessionManager\?\.getSessionId\?\.\(\)\)/);
+  assert.match(start, /bridge = createBridge\(ctx\.sessionManager\?\.getSessionId\?\.\(\)\)/);
   assert.match(start, /checkDaemon\(ctx\)/);
   assert.match(start, /entry\.customType === "companion:sharing"/);
   assert.match(start, /enabled === true/);

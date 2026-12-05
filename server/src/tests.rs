@@ -544,8 +544,16 @@ async fn bridge_reconnect_keeps_the_session_and_its_files() {
     assert_eq!(status, StatusCode::OK);
 
     pi.close(None).await.unwrap();
-    let stopped = next_matching(&mut browser, |v| v["type"] == "session.update" && v["patch"]["status"] == "stopped").await;
-    assert_eq!(stopped["sessionId"], "s1");
+    let reconnecting = next_matching(&mut browser, |v| v["type"] == "session.update" && v["patch"]["status"] == "reconnecting").await;
+    assert_eq!(reconnecting["sessionId"], "s1");
+    assert!(state.sessions.read().await["s1"].snapshot.get("disconnectedAt").is_none());
+    assert_eq!(delete_session(&state, "s1", false).await.unwrap_err().0, StatusCode::CONFLICT);
+    let interrupted_epoch = state.reconnect_epochs.lock().await["s1"].clone();
+    send_json(&mut browser, json!({ "sessionId": "s1", "requestId": "while-offline", "command": { "type": "prompt", "text": "discard me" } })).await;
+    let rejected = next_matching(&mut browser, |v| v["type"] == "command.receipt").await;
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(rejected["requestId"], "while-offline");
+    assert!(!rejected.to_string().contains("discard me"));
 
     let mut pi = ws_connect(addr, "/ws/bridge/s1", None, None).await.unwrap();
     send_json(&mut pi, json!({ "type": "register", "session": { "id": "s1", "remoteEnabled": false, "status": "idle" } })).await;
@@ -553,6 +561,9 @@ async fn bridge_reconnect_keeps_the_session_and_its_files() {
     assert_eq!(files["files"].as_array().unwrap().len(), 1, "uploads survive a bridge reconnect");
     next_matching(&mut browser, |v| v["type"] == "session.register").await;
     assert_eq!(state.sessions.read().await.len(), 1, "resume replaces the same registry entry");
+    finish_bridge_disconnect(&state, "s1", &interrupted_epoch).await;
+    assert_eq!(session_files(&state, "s1").await.len(), 1, "stale grace never removes replacement files");
+    assert_eq!(state.sessions.read().await["s1"].snapshot["status"], "idle");
 
     send_json(&mut browser, json!({ "sessionId": "s1", "command": { "type": "prompt", "text": "again" } })).await;
     let command = next_matching(&mut pi, |v| v["type"] == "command").await;
@@ -566,6 +577,7 @@ async fn superseded_bridge_cannot_stop_or_overwrite_the_working_session() {
     let mut browser = ws_connect(addr, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
     let mut old = bridge(addr, "s1", true).await;
     let mut current = bridge(addr, "s1", true).await;
+    send_json(&mut old, json!({ "type": "register", "session": { "id": "s1", "remoteEnabled": false, "status": "stopped" } })).await;
     send_json(&mut old, json!({ "type": "session.update", "session": { "status": "stopped", "remoteEnabled": false } })).await;
     old.close(None).await.unwrap();
     assert_no_frame(&mut browser, 100, |v| v["type"] == "session.update" && v["patch"]["status"] == "stopped").await;
@@ -778,4 +790,137 @@ async fn sessions_are_isolated_from_each_other_and_from_unshared_devices() {
     let event = next_matching(&mut device, |v| v["type"] == "bridge.event").await;
     assert_eq!(event["sessionId"], "shared");
     assert_no_frame(&mut device, 200, |v| v["sessionId"] == "private").await;
+}
+
+#[tokio::test]
+async fn command_receipt_is_correlated_private_and_only_reports_a_queue_handoff() {
+    let state = test_state();
+    let address = serve(local_router(state.clone())).await;
+    let mut browser = ws_connect(address, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    let mut another_tab = ws_connect(address, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    let mut pi = bridge(address, "s1", false).await;
+
+    send_json(&mut browser, json!({"sessionId":"s1","requestId":"submit-1","command":{"type":"compact"}})).await;
+    let command = next_matching(&mut pi, |v| v["type"] == "command").await;
+    assert_eq!(command, json!({"type":"command","requestId":"submit-1","command":{"type":"compact"}}));
+    let receipt = next_matching(&mut browser, |v| v["type"] == "command.receipt").await;
+    assert_eq!(receipt, json!({"type":"command.receipt","sessionId":"s1","requestId":"submit-1","status":"queued"}));
+
+    state.sessions.write().await.get_mut("s1").unwrap().snapshot["readOnly"] = json!(true);
+    send_json(&mut browser, json!({"sessionId":"s1","requestId":"submit-2","command":{"type":"prompt","text":"sensitive draft"}})).await;
+    let receipt = next_matching(&mut browser, |v| v["type"] == "command.receipt").await;
+    assert_eq!(receipt["status"], "rejected");
+    assert_eq!(receipt["requestId"], "submit-2");
+    assert!(!receipt.to_string().contains("sensitive draft"));
+    assert_no_frame(&mut pi, 100, |v| v["type"] == "command" && v["requestId"] == "submit-2").await;
+
+    send_json(&mut browser, json!({"sessionId":"missing","requestId":"submit-3","command":{"type":"quota_refresh"}})).await;
+    let receipt = next_matching(&mut browser, |v| v["type"] == "command.receipt").await;
+    assert_eq!(receipt["status"], "rejected");
+    assert_eq!(receipt["sessionId"], "missing");
+    assert_no_frame(&mut another_tab, 100, |v| v["type"] == "command.receipt").await;
+}
+
+#[tokio::test]
+async fn command_receipt_does_not_expose_an_unshared_session_to_a_paired_device() {
+    let state = test_state();
+    let (_, token) = pair(&state).await;
+    let local = serve(local_router(state.clone())).await;
+    let remote = serve(remote_router(state.clone())).await;
+    let protocols = format!("pi-companion, token.{token}");
+    let mut phone = ws_connect(remote, "/ws/browser", Some(DEVICE_ORIGIN), Some(&protocols)).await.unwrap();
+    let mut pi = bridge(local, "private", false).await;
+    let mut messages = Vec::new();
+    for session in ["private", "missing"] {
+        send_json(&mut phone, json!({"sessionId":session,"requestId":"try-prompt","command":{"type":"prompt","text":"private draft"}})).await;
+        let receipt = next_matching(&mut phone, |v| v["type"] == "command.receipt").await;
+        assert_eq!(receipt["status"], "rejected");
+        assert_eq!(receipt["sessionId"], session);
+        assert!(!receipt.to_string().contains("private draft"));
+        messages.push(receipt["message"].clone());
+    }
+    assert_eq!(messages[0], messages[1]);
+    assert_no_frame(&mut pi, 100, |v| v["type"] == "command").await;
+}
+
+#[tokio::test]
+async fn only_the_current_disconnected_epoch_can_expire_the_grace() {
+    let state = test_state();
+    let local = local_router(state.clone());
+    let address = serve(local.clone()).await;
+    let mut browser = ws_connect(address, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    let mut first = bridge(address, "s1", false).await;
+    first.close(None).await.unwrap();
+    next_matching(&mut browser, |v| v["patch"]["status"] == "reconnecting").await;
+    let first_epoch = state.reconnect_epochs.lock().await["s1"].clone();
+    let mut second = bridge(address, "s1", false).await;
+    let (status, _) = call(&local, upload("/api/sessions/s1/files", Some(CONSOLE_ORIGIN), None, "latest.txt", "text/plain", b"second epoch")).await;
+    assert_eq!(status, StatusCode::OK);
+    second.close(None).await.unwrap();
+    next_matching(&mut browser, |v| v["patch"]["status"] == "reconnecting").await;
+    let second_epoch = state.reconnect_epochs.lock().await["s1"].clone();
+
+    finish_bridge_disconnect(&state, "s1", &first_epoch).await;
+    assert_eq!(state.sessions.read().await["s1"].snapshot["status"], "reconnecting");
+    let files = session_files(&state, "s1").await;
+    assert_eq!(files.len(), 1);
+    assert_eq!(fs::read(&files[0].path).await.unwrap(), b"second epoch");
+
+    finish_bridge_disconnect(&state, "s1", &second_epoch).await;
+    let stopped = next_matching(&mut browser, |v| v["patch"]["status"] == "stopped").await;
+    assert_eq!(stopped["sessionId"], "s1");
+    assert!(stopped["patch"]["disconnectedAt"].as_u64().is_some());
+    assert!(session_files(&state, "s1").await.is_empty());
+    assert!(!state.temp_root.join("s1").exists());
+    assert_eq!(delete_session(&state, "s1", false).await.unwrap(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn temporary_file_delete_preserves_metadata_after_disk_failure_for_exact_retry() {
+    let state = test_state();
+    let local = local_router(state.clone());
+    let address = serve(local.clone()).await;
+    let _pi = bridge(address, "s1", false).await;
+    let (status, _) = call(&local, upload("/api/sessions/s1/files", Some(CONSOLE_ORIGIN), None, "retry.txt", "text/plain", b"fixture")).await;
+    assert_eq!(status, StatusCode::OK);
+    let file = session_files(&state, "s1").await.pop().expect("registered upload");
+    fs::remove_file(&file.path).await.unwrap();
+    fs::create_dir(&file.path).await.unwrap(); // remove_file must reject a directory, even as root
+    assert_eq!(delete_temp_file(&state, "s1", &file.id).await.unwrap_err().0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(session_files(&state, "s1").await[0].id, file.id);
+    fs::remove_dir(&file.path).await.unwrap();
+    fs::write(&file.path, b"fixture").await.unwrap();
+    delete_temp_file(&state, "s1", &file.id).await.unwrap();
+    assert!(session_files(&state, "s1").await.is_empty());
+    assert!(!PathBuf::from(file.path).exists());
+}
+
+#[tokio::test]
+async fn correlated_bridge_results_keep_the_owned_session_and_do_not_enter_activity() {
+    let state = test_state();
+    let address = serve(local_router(state.clone())).await;
+    let mut browser = ws_connect(address, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    let mut pi = bridge(address, "owned", true).await;
+
+    for event in ["command.result", "quota.refresh.result"] {
+        send_json(&mut pi, json!({
+            "type": "event", "event": event,
+            "payload": { "requestId": "same-id", "message": "http://localhost:4001" },
+        })).await;
+        let frame = next_matching(&mut browser, |v| v["type"] == "bridge.event" && v["message"]["event"] == event).await;
+        assert_eq!(frame["sessionId"], "owned");
+        assert_eq!(frame["message"]["payload"]["requestId"], "same-id");
+    }
+
+    send_json(&mut pi, json!({
+        "type": "event", "event": "goal.status",
+        "payload": {"text": "Reviewed http://localhost:4002"},
+    })).await;
+    next_matching(&mut browser, |v| v["message"]["event"] == "goal.status").await;
+    let activity = state.activity.read().await;
+    let snapshot = activity.snapshot("owned");
+    assert_eq!(snapshot["seq"], 1);
+    assert_eq!(snapshot["messages"][0]["event"], "goal.status");
+    assert!(!activity.mentions("owned", "http://localhost:4001", activity::MentionKind::Origin));
+    assert!(!activity.mentions("owned", "http://localhost:4002", activity::MentionKind::Origin));
 }

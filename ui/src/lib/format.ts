@@ -41,6 +41,7 @@ export function shortDate(value: number | string) {
 export const statusLabel: Record<SessionStatus, string> = {
   active: 'Working',
   idle: 'Waiting',
+  reconnecting: 'Reconnecting',
   stopped: 'Ended'
 };
 
@@ -53,7 +54,7 @@ export function prettyPath(path: string) {
   return path.replace(/^\/(Users|home)\/[^/]+/, '~');
 }
 
-const order: Record<SessionStatus, number> = { active: 0, idle: 1, stopped: 2 };
+const order: Record<SessionStatus, number> = { active: 0, idle: 1, reconnecting: 2, stopped: 3 };
 
 export function sortSessions(sessions: Session[]) {
   return [...sessions].sort(

@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { formatAnswers, toQuestions } from "./ask.js";
 import { CompanionBridge } from "./bridge.js";
+import { goalEvent, goalToolFailed } from "./goal-activity.ts";
 import { adminHttpUrl, ensureDaemon } from "./daemon.js";
 import { ProviderQuotaPoller, providerError } from "./provider-status.ts";
 import { automationTool, executeAutomation, type AutomationParams } from "./automation.ts";
@@ -75,9 +76,11 @@ function resultText(result: unknown) {
 }
 
 export default function companionExtension(pi: ExtensionAPI) {
-  let bridge = new CompanionBridge(pi);
   let sharingGeneration = 0;
-  let quotas = new ProviderQuotaPoller(value => bridge.ingestTelemetry(value, 'subscription limits'));
+  let quotas: ProviderQuotaPoller;
+  const createBridge = (id?: string) => new CompanionBridge(pi, id, async ctx => quotas.refresh(ctx, { manual: true }));
+  let bridge = createBridge();
+  quotas = new ProviderQuotaPoller(value => bridge.ingestTelemetry(value, 'subscription limits'));
   let daemonCheck: Promise<boolean> | undefined;
   let daemonMonitor: ReturnType<typeof setInterval> | undefined;
   const checkDaemon = (ctx: ExtensionContext) => {
@@ -98,6 +101,10 @@ export default function companionExtension(pi: ExtensionAPI) {
 
   // Task providers can publish complete, session-local snapshots without a Jar dependency.
   pi.events?.on('companion:tasks', value => bridge.ingestTasks(value));
+  pi.events?.on('companion:goal-status', value => {
+    const notice = goalEvent(value);
+    if (notice && bridge.isRemoteEnabled()) bridge.emit("goal.status", notice);
+  });
 
   pi.on("session_start", (_event, ctx) => {
     // Restore only this session's explicit opt-in, never the previous session's.
@@ -105,7 +112,7 @@ export default function companionExtension(pi: ExtensionAPI) {
     quotas.stop();
     quotas = new ProviderQuotaPoller(value => bridge.ingestTelemetry(value, 'subscription limits'));
     bridge.close();
-    bridge = new CompanionBridge(pi, ctx.sessionManager?.getSessionId?.());
+    bridge = createBridge(ctx.sessionManager?.getSessionId?.());
     bridge.setContext(ctx);
     bridge.emit("session.start", { cwd: ctx.cwd });
     const sharing = ctx.sessionManager?.getEntries?.().filter(entry =>
@@ -140,8 +147,9 @@ export default function companionExtension(pi: ExtensionAPI) {
   pi.on("thinking_level_select", (_event, ctx) => {
     bridge.setContext(ctx);
   });
-  pi.on("before_agent_start", (_event, ctx) => {
+  pi.on("before_agent_start", (event, ctx) => {
     bridge.setContext(ctx);
+    if (event.messageType === "user") bridge.observePrompt(event.prompt);
     bridge.updateStatus("active");
   });
   pi.on("agent_start", (_event, ctx) => {
@@ -163,6 +171,10 @@ export default function companionExtension(pi: ExtensionAPI) {
     const message = event.message as { customType?: string; details?: unknown };
     if (message.customType === 'pi-jar.shell' || message.customType === 'pi-jar.subagent') {
       bridge.ingestBackgroundWork(message.customType, message.details);
+    }
+    if (event.message.role === "user") {
+      const content = event.message.content;
+      bridge.observePrompt(typeof content === "string" ? content : content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"));
     }
     const failure = providerError(event.message);
     if (failure) bridge.emit('provider.error', failure);
@@ -197,7 +209,7 @@ export default function companionExtension(pi: ExtensionAPI) {
     bridge.emit("tool.end", {
       toolCallId: event.toolCallId,
       toolName: event.toolName,
-      isError: event.isError,
+      isError: event.isError || goalToolFailed(event.toolName, event.result?.details),
       result: /(?:^|[._])(?:bash|shell|run|execute|terminal|jar_shell)$/.test(event.toolName.toLowerCase())
         ? shellOutput(resultText(event.result)) : summarize(resultText(event.result), 1200)
     });

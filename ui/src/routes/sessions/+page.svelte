@@ -16,6 +16,7 @@
     all: companion.sessions.length,
     active: companion.sessions.filter((s) => s.status === 'active').length,
     idle: companion.sessions.filter((s) => s.status === 'idle').length,
+    reconnecting: companion.sessions.filter((s) => s.status === 'reconnecting').length,
     stopped: companion.sessions.filter((s) => s.status === 'stopped').length
   });
 

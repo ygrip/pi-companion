@@ -8,7 +8,7 @@ fn remove(id: &str, origin: Option<&str>, token: Option<&str>) -> HttpRequest<Bo
 async fn archive_rejects_live_and_unknown_statuses_even_without_a_channel() {
     let state = test_state();
     let local = local_router(state.clone());
-    for status in ["active", "idle", "waiting", "unknown"] {
+    for status in ["active", "idle", "waiting", "reconnecting", "unknown"] {
         add_session(&state, "session", true).await;
         state.sessions.write().await.get_mut("session").unwrap().snapshot["status"] = json!(status);
         assert_eq!(call(&local, remove("session", Some(CONSOLE_ORIGIN), None)).await.0, StatusCode::CONFLICT);

@@ -8,7 +8,7 @@
   import { isBridgeTarget, type PreviewTarget } from '#lib/artifact-preview.ts';
   import AskSheet from '#lib/AskSheet.svelte';
   import TerminalPopup from '#lib/TerminalPopup.svelte';
-  import { matchingSlashCommands } from '#lib/slash-commands.ts';
+  import { matchingSlashCommands, slashToken } from '#lib/slash-commands.ts';
   import AutomatedSessionBadge from '#lib/AutomatedSessionBadge.svelte';
   import Icon from '#lib/Icon.svelte';
   import ArchiveSession from '#lib/ArchiveSession.svelte';
@@ -21,7 +21,7 @@
   import { isShellTool, shellLabel } from '#lib/shell-activity.ts';
   import type { TempFile } from '#lib/types.ts';
   import { attachmentPrompt, canPreviewAttachment, validateAttachment } from '#lib/attachments.ts';
-  import { filterChangedFiles, splitChangedFiles, diffLineClass as lineClass } from '#lib/diff.ts';
+  import { filterChangedFiles, splitChangedFiles } from '#lib/diff.ts';
 
   /** A tool entry's body is its arguments, then "\n→ " and the result once it finishes. */
   function toolParts(entry: ActivityEntry) {
@@ -133,6 +133,7 @@
   const id = $derived(page.params.id ?? '');
   const session = $derived(companion.session(id));
   const ended = $derived(session?.status === 'stopped');
+  const reconnecting = $derived(session?.status === 'reconnecting');
   const backgroundShells = $derived(ended ? [] : session?.backgroundWork?.shells ?? []);
   const backgroundAgents = $derived(ended ? [] : session?.backgroundWork?.agents ?? []);
   const tasks = $derived(session?.tasks ?? []);
@@ -156,7 +157,9 @@
   }
   beforeNavigate(() => { preview = null; });
   let fileFilter = $state('');
-  const filteredFiles = $derived(files.filter(file => file.name.toLocaleLowerCase().includes(fileFilter.trim().toLocaleLowerCase())));
+  let fileSource = $state<'all' | 'agent' | 'user'>('all');
+  const filteredFiles = $derived(files.filter(file => (fileSource === 'all' || file.source === fileSource)
+    && file.name.toLocaleLowerCase().includes(fileFilter.trim().toLocaleLowerCase())));
   const diff = $derived(companion.diffs[id]);
 
   let tab = $state<Tab>('activity');
@@ -164,6 +167,7 @@
   let slashIndex = $state(0);
   let slashDismissed = $state(false);
   const slashMatches = $derived.by(() => !readOnly && !ended && mode === 'auto' && !slashDismissed ? matchingSlashCommands(prompt, session?.commands ?? []) : []);
+  const chosenCommand = $derived((session?.commands ?? []).find(command => '/' + command.name === slashToken(prompt)?.token));
   const activeSlashIndex = $derived(Math.min(slashIndex, Math.max(0, slashMatches.length - 1)));
   function chooseSlash(name: string) {
     prompt = '/' + name + ' ';
@@ -174,6 +178,33 @@
   let mode = $state<'auto' | 'plan'>('auto');
   let menuEl = $state<HTMLDetailsElement | null>(null);
   let staged = $state(false);
+  let diffScope = $state<'session' | 'worktree'>('session');
+  let reviewWorktree = $state<string | undefined>();
+  let submitting = $state(false);
+  let compactRequest = $state(false);
+  const canCompact = $derived(!readOnly && !ended && !reconnecting && !compactRequest && !session?.compacting
+    && session?.status === 'idle' && companion.connection === 'online'
+    && session.commands?.some(command => command.name === 'compact' && command.source === 'native'));
+  async function compactSession() {
+    menuEl?.removeAttribute('open');
+    if (!canCompact) return;
+    const target = id;
+    compactRequest = true;
+    try {
+      const result = await companion.submitCommand(target, { type: 'compact' });
+      if (target !== id || disposed) return;
+      if (result.status !== 'accepted') toasts.show(result.message ?? 'Could not confirm compaction. Check Activity.', 'error');
+      else selectTab('activity');
+    } finally { if (target === id) compactRequest = false; }
+  }
+  function showSlashPicker() {
+    if (prompt.trim() && !/^\s*\/[^\s]*$/.test(prompt)) return;
+    mode = 'auto';
+    prompt = prompt.trim() || '/';
+    slashDismissed = false;
+    slashIndex = 0;
+    void tick().then(() => { promptEl?.focus(); autosize(); });
+  }
   let infoOpen = $state(false);
   let askOpen = $state(false);
   let backgroundDialog = $state<HTMLDialogElement | null>(null);
@@ -253,8 +284,15 @@
     releasePreviews();
     attachments = [];
     draftGeneration += 1;
+    fileSource = 'all';
+    fileFilter = '';
     diffFilter = '';
     staged = false;
+    diffScope = 'session';
+    reviewWorktree = undefined;
+    selectedDiffPath = '';
+    submitting = false;
+    compactRequest = false;
     backgroundDialog?.close();
     taskDialog?.close();
     infoOpen = false;
@@ -356,25 +394,32 @@
     return () => observer.disconnect();
   });
 
-  function submit() {
-    const uploaded = attachments.flatMap((attachment) => attachment.status === 'ready' && attachment.uploaded ? [attachment.uploaded] : []);
+  async function submit() {
+    const uploaded = attachments.flatMap(attachment => attachment.status === 'ready' && attachment.uploaded ? [attachment.uploaded] : []);
     const text = attachmentPrompt(prompt, uploaded);
-    if (readOnly || ended || uploading || invalidAttachments || (mode === 'auto' && !text)) return;
-    const sent = mode === 'plan'
-      ? companion.send(id, { type: 'plan', text })
-      : companion.prompt(id, text, steer && session?.status === 'active');
-    if (!sent) {
-      toasts.show('Not connected. Your message was not sent.', 'error');
-      return;
-    }
-    if (mode === 'plan') toasts.show('Planning requested. Follow along in Activity.', 'success');
-    prompt = '';
-    releasePreviews();
-    attachments = [];
-    steer = false;
-    follow = true;
-    tab = 'activity';
-    void tick().then(autosize);
+    if (submitting || readOnly || ended || reconnecting || session?.compacting || uploading || invalidAttachments || (mode === 'auto' && !text)) return;
+    const target = id;
+    const sentPrompt = prompt;
+    const keys = new Set(attachments.map(attachment => attachment.key));
+    const command = mode === 'plan' ? { type: 'plan', text } : { type: steer && session?.status === 'active' ? 'steer' : 'prompt', text };
+    submitting = true;
+    try {
+      const result = await companion.submitCommand(target, command);
+      if (id !== target || disposed) return;
+      if (result.status !== 'accepted') {
+        const fallback = result.status === 'unknown' ? 'Pi did not confirm receipt. Your draft is still here. Check Activity before retrying.' : 'Pi could not accept the request. Your draft is still here.';
+        toasts.show(result.message ?? fallback, 'error');
+        return;
+      }
+      if (command.type === 'plan') toasts.show('Plan command sent to Pi.', 'success');
+      if (prompt === sentPrompt) prompt = '';
+      releasePreviews(attachments.filter(attachment => keys.has(attachment.key)));
+      attachments = attachments.filter(attachment => !keys.has(attachment.key));
+      steer = false;
+      follow = true;
+      tab = 'activity';
+      void tick().then(autosize);
+    } finally { if (id === target) submitting = false; }
   }
 
   function onComposerKey(event: KeyboardEvent) {
@@ -404,15 +449,17 @@
     promptEl.style.height = Math.min(promptEl.scrollHeight, Math.max(80, Math.min(180, innerHeight * 0.24))) + 'px';
   }
 
-  function loadDiff(nextStaged = staged, worktree = diff?.worktree) {
-    if (readOnly || ended) return;
+  function loadDiff(nextStaged = staged, worktree = reviewWorktree ?? diff?.worktree, scope = diffScope) {
+    if (readOnly || ended || reconnecting) return;
+    if (reviewWorktree !== worktree) selectedDiffPath = '';
     staged = nextStaged;
-    diffFilter = '';
-    if (!companion.requestDiff(id, nextStaged, worktree)) toasts.show('Not connected.', 'error');
+    reviewWorktree = worktree;
+    diffScope = scope;
+    if (!companion.requestDiff(id, nextStaged, worktree, scope)) toasts.show('Not connected.', 'error');
   }
 
   async function uploadFiles(list: FileList | File[] | null | undefined) {
-    if (!list || readOnly || ended) return;
+    if (!list || readOnly || ended || reconnecting) return;
     const targetSession = id;
     const generation = draftGeneration;
     const picker = fileInput;
@@ -476,6 +523,7 @@
     thinking: '∴',
     tool: '$',
     lifecycle: '·',
+    notice: '◎',
     error: '!',
     user: '❯'
   };
@@ -521,7 +569,10 @@
         <div class="menu-actions">
           {#if !readOnly}
             <button type="button" class="btn btn-ghost" onclick={() => selectTab('files')}><Icon name="folder" size={16} />Shared files{#if files.length}<span class="badge count quiet">{files.length}</span>{/if}</button>
-            <button type="button" class="btn btn-ghost" onclick={() => selectTab('changes')}><Icon name="diff" size={16} />Changes{#if diffStats.files}<span class="badge count quiet">{diffStats.files}</span>{/if}</button>
+            <button type="button" class="btn btn-ghost" onclick={() => selectTab('changes')}><Icon name="diff" size={16} />Review changes{#if diffStats.files}<span class="badge count quiet">{diffStats.files}</span>{/if}</button>
+            {#if session.commands?.some(command => command.name === 'compact' && command.source === 'native')}
+              <button type="button" class="btn btn-ghost" disabled={!canCompact} onclick={compactSession} title={canCompact ? 'Summarize earlier context without deleting session history' : 'Available when Pi is connected and idle'}><Icon name="activity" size={16} />{session.compacting ? 'Compacting session…' : 'Compact session'}</button>
+            {/if}
           {/if}
           <button type="button" class="btn btn-ghost" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={16} />Background work<span class="badge count quiet">{backgroundShells.length + backgroundAgents.length}</span></button>
           <button type="button" class="btn btn-ghost" onclick={openTasks} aria-haspopup="dialog"><Icon name="plan" size={16} />Tasks<span class="badge count quiet">{completedTasks}/{taskLeaves.length}</span></button>
@@ -571,6 +622,7 @@
       {:else}<p class="task-empty">No tracked tasks in this session. Pi Jar tasks appear automatically; other extensions can publish compatible task snapshots.</p>{/if}
     </dialog>
 
+    {#if reconnecting}<div class="composer-notice" role="status">Pi is reconnecting. Your draft and attachments are kept.</div>{/if}
     {#if readOnly}<div class="composer-notice" role="status"><AutomatedSessionBadge /><p>Pi is following this automation’s instructions. You can answer its questions here; steering, plans, and file uploads are turned off.</p>{#if session.automationId}<a href={'/automations/' + encodeURIComponent(session.automationId)}>Open automation workspace →</a>{/if}</div>{/if}
     <section class="panel">
       {#if tab !== 'activity'}
@@ -655,6 +707,8 @@
                           {/if}
                         {:else if entry.kind === 'lifecycle'}
                           <span>{entry.title}{entry.body ? ' · ' + entry.body : ''}</span>
+                        {:else if entry.kind === 'notice'}
+                          <pre><b>{entry.title}:</b> {entry.body}</pre>
                         {:else if entry.kind === 'error'}
                           <pre><b>{entry.title}:</b> {entry.body}</pre>
                         {:else if entry.kind === 'thinking'}
@@ -676,7 +730,8 @@
                           <div class="md" use:prettify={{ text: entry.body, final }}>{@html renderMarkdown(entry.body)}</div>
                         {:else if entry.kind === 'user'}
                           <div class="speaker">You <span>{entry.title === 'You' ? 'Message' : entry.title.replace('You · ', '')}</span></div>
-                          <pre class="user-message">{entry.body}</pre>
+                          {@const command = slashToken(entry.body)}
+                          <pre class="user-message">{#if command}<code class="sent-slash">{command.token}</code>{command.rest}{:else}{entry.body}{/if}</pre>
                         {:else}
                           <pre>{entry.body}</pre>
                         {/if}
@@ -717,8 +772,13 @@
             {/if}
 
             {#if files.length}
+              <div class="segmented file-source" role="group" aria-label="Shared file source">
+                <button type="button" aria-pressed={fileSource === 'all'} onclick={() => (fileSource = 'all')}>All files</button>
+                <button type="button" aria-pressed={fileSource === 'agent'} onclick={() => (fileSource = 'agent')}>Agent</button>
+                <button type="button" aria-pressed={fileSource === 'user'} onclick={() => (fileSource = 'user')}>You</button>
+              </div>
               <div class="file-filter"><label for="shared-file-filter">Filter by filename</label><input id="shared-file-filter" class="input" type="search" placeholder="Search shared files…" bind:value={fileFilter} /><span class="muted">{filteredFiles.length} of {files.length} files</span></div>
-              {#if !filteredFiles.length}<p class="muted" role="status">No filenames match “{fileFilter}”.</p>{/if}
+              {#if !filteredFiles.length}<p class="muted" role="status">No files match these filters.</p>{/if}
               <ul class="bento file-list">
                 {#each filteredFiles as file (file.id)}
                   <li class="tile file">
@@ -745,14 +805,18 @@
               <details class="review-options">
                 <summary class="btn btn-ghost" aria-label="Review options and warnings"><Icon name="settings" size={16} /><span>Options</span>{#if diffFilter}<span class="filter-active" aria-label="File filter active"></span>{/if}</summary>
                 <div class="review-options-body">
-                  <p class="scope-note">{diff?.scope === 'session' ? 'Files with recorded edits in this session. Patches show their current Git changes.' : 'This Pi extension returns repository-wide changes. Reload the extension to enable session-only files.'}</p>
                   <div class="worktree-bar">
                     <label for="changes-worktree">Worktree</label>
-                    <select id="changes-worktree" class="input" value={diff?.worktree ?? ''} disabled={ended || !diff?.worktrees?.length} onchange={event => loadDiff(staged, event.currentTarget.value)}>
+                    <select id="changes-worktree" class="input" value={reviewWorktree ?? diff?.worktree ?? ''} disabled={ended || reconnecting || !diff?.worktrees?.length} onchange={event => loadDiff(staged, event.currentTarget.value, 'worktree')}>
                       {#if !diff?.worktrees?.length}<option value="">Session directory</option>{/if}
                       {#each diff?.worktrees ?? [] as tree (tree.path)}<option value={tree.path} disabled={Boolean(tree.error)}>{tree.branch} · {prettyPath(tree.path)}</option>{/each}
                     </select>
                   </div>
+                  <div class="segmented" role="group" aria-label="Change scope">
+                    <button type="button" aria-pressed={diffScope === 'session'} disabled={ended || reconnecting} onclick={() => loadDiff(staged, reviewWorktree, 'session')}>Session edits</button>
+                    <button type="button" aria-pressed={diffScope === 'worktree'} disabled={ended || reconnecting} onclick={() => loadDiff(staged, reviewWorktree, 'worktree')}>Entire worktree</button>
+                  </div>
+                  <p class="scope-note">{diff?.scope === 'session' ? 'Shows Git changes for files edited in the current session branch.' : 'Shows Git changes in the selected worktree.'}</p>
                   <label class="diff-filter"><Icon name="search" size={16} /><span class="sr-only">Filter changed files</span><input class="input" type="search" placeholder="Filter session files…" bind:value={diffFilter} /></label>
                   {#if diffFilter}<button class="btn btn-sm" onclick={() => (diffFilter = '')}>Clear file filter</button>{/if}
                   <p class="diff-count" aria-live="polite">{shownChangedFiles.length} of {changedFiles.length} files · <span class="plus">+{diffStats.add}</span> <span class="minus">−{diffStats.del}</span></p>
@@ -785,12 +849,12 @@
                   <details class="diff-file" open>
                     <summary class="diff-file-head">
                       <Icon name="chevron" size={16} class="diff-caret" />
-                      <div class="diff-label"><strong><Icon name="file" size={16} /><code>{file.path}</code></strong>{#if file.oldPath && file.newPath && file.oldPath !== file.newPath}<span class="diff-rename">Renamed from <code>{file.oldPath}</code></span>{/if}</div>
+                      <div class="diff-label"><strong><Icon name="file" size={16} /><code>{file.path}</code></strong>{#if file.oldPath && file.newPath && file.oldPath !== file.newPath}<span class="diff-rename">{file.isCopy ? 'Copied from' : 'Renamed from'} <code>{file.oldPath}</code></span>{/if}</div>
                       <span class="file-change-counts">{#if file.isNew}<span class="chip new-file">New</span>{/if}{#if file.binary}<span class="chip">Binary file</span>{:else if file.previewUnavailable}<span class="chip">No preview</span>{:else}<span class="chip plus">+{file.additions}</span><span class="chip minus">−{file.deletions}</span>{/if}</span>
                     </summary>
                     <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users must be able to scroll long patch lines) -->
                     <div class="diff-code scroll-x" tabindex="0" role="region" aria-label="Patch for {file.path}">
-                      <pre>{#each file.lines as line, index (index)}<span class={lineClass(line)}>{line || ' '}</span>{/each}</pre>
+                      <pre>{#each file.lines as line, index (index)}<span class={file.lineClasses[index]}>{line || ' '}</span>{/each}</pre>
                     </div>
                   </details>
                 {/each}
@@ -828,7 +892,8 @@
               </ul>
             {/if}
             <div class="prompt-row">
-              {#if slashMatches.length}<div class="slash-picker" id="slash-suggestions" role="listbox" aria-label="Available slash commands">{#each slashMatches as command, index (command.name)}<div id={'slash-option-' + index} role="option" aria-selected={index === activeSlashIndex}><button type="button" tabindex="-1" onpointerdown={event => event.preventDefault()} onclick={() => chooseSlash(command.name)}><span class="slash-command"><Icon name={command.source === 'skill' ? 'brain' : command.source === 'prompt' ? 'file' : 'lightning'} size={16} /><strong>/{command.name}</strong><span class="slash-kind">{command.source === 'prompt' ? 'Template' : command.source === 'skill' ? 'Skill' : 'Command'}</span></span>{#if command.description}<small>{command.description}</small>{/if}</button></div>{/each}</div>{/if}
+              {#if slashMatches.length}<div class="slash-picker" id="slash-suggestions" role="listbox" aria-label="Available slash commands">{#each slashMatches as command, index (command.name)}<div id={'slash-option-' + index} role="option" aria-selected={index === activeSlashIndex}><button type="button" tabindex="-1" onpointerdown={event => event.preventDefault()} onclick={() => chooseSlash(command.name)}><span class="slash-command"><Icon name={command.source === 'skill' ? 'brain' : command.source === 'prompt' ? 'file' : 'lightning'} size={16} /><strong>/{command.name}</strong><span class="slash-kind">{command.source === 'native' ? 'Native' : command.source === 'prompt' ? 'Template' : command.source === 'skill' ? 'Skill' : 'Extension'}</span></span>{#if command.description}<small>{command.description}</small>{/if}</button></div>{/each}</div>{/if}
+              {#if chosenCommand}<span class="composer-command chip"><code>/{chosenCommand.name}</code><span>{chosenCommand.source === 'native' ? 'Native command' : chosenCommand.description ?? 'Pi command'}</span></span>{/if}
               <label class="sr-only" for="prompt">{mode === 'plan' ? 'Plan request for Pi' : 'Message Pi'}</label>
               <textarea
                 id="prompt"
@@ -854,11 +919,11 @@
                   Steer
                 </label>
               {/if}
-              <div class="composer-actions"><button type="button" class="btn btn-ghost btn-icon attach" aria-label={uploading ? 'Uploading files' : 'Attach files'} title="Attach files" disabled={uploading > 0 || uploadBlocked} onclick={() => fileInput?.click()}><Icon name="attach" size={20} /></button></div>
+              <div class="composer-actions"><button type="button" class="btn btn-ghost btn-icon slash-button" title="Browse Pi commands" aria-label="Browse Pi slash commands" disabled={Boolean(prompt.trim() && !/^\s*\/[^\s]*$/.test(prompt))} onclick={showSlashPicker}><span aria-hidden="true">/</span></button><button type="button" class="btn btn-ghost btn-icon attach" aria-label={uploading ? 'Uploading files' : 'Attach files'} title="Attach files" disabled={reconnecting || uploading > 0 || uploadBlocked} onclick={() => fileInput?.click()}><Icon name="attach" size={20} /></button></div>
             </div>
             {#if uploading || invalidAttachments}<p class="composer-notice" role="status">{uploading ? 'Wait for attachments to finish uploading before sending.' : 'Fix or remove invalid attachments before sending.'}</p>{/if}
-            <button class="btn btn-primary send" aria-label={mode === 'plan' ? 'Send plan request' : steer && session.status === 'active' ? 'Steer current turn' : 'Send message'} disabled={companion.connection !== 'online' || uploading > 0 || invalidAttachments || (mode === 'auto' && !prompt.trim() && !attachments.some((attachment) => attachment.status === 'ready'))}>
-              <Icon name="send" size={18} /><span>{mode === 'plan' ? !prompt.trim() && !attachments.length ? 'Plan current conversation' : 'Send plan request' : steer && session.status === 'active' ? 'Steer current turn' : 'Send message'}</span>
+            <button class="btn btn-primary send" aria-label={mode === 'plan' ? 'Send plan request' : steer && session.status === 'active' ? 'Steer current turn' : 'Send message'} disabled={submitting || reconnecting || session.compacting || companion.connection !== 'online' || uploading > 0 || invalidAttachments || (mode === 'auto' && !prompt.trim() && !attachments.some((attachment) => attachment.status === 'ready'))}>
+              <Icon name="send" size={18} /><span>{submitting ? 'Sending…' : mode === 'plan' ? !prompt.trim() && !attachments.length ? 'Plan current conversation' : 'Send plan request' : steer && session.status === 'active' ? 'Steer current turn' : 'Send message'}</span>
             </button>
           {/if}
         </form>
@@ -1817,6 +1882,10 @@
   }
   .ask-pill span:first-of-type { flex: 1; }
   .prompt-row { display: flex; min-width: 0; position: relative; }
+  .slash-button span { font-weight: 750; color: var(--accent-text); }
+  .sent-slash, .composer-command code { color: var(--accent-text); font-weight: 700; }
+  .composer-command { margin: 0 0 6px; max-width: 100%; overflow-wrap: anywhere; }
+  .file-source { width: fit-content; margin-bottom: 10px; }
   .slash-picker { position: absolute; bottom: calc(100% + 12px); left: 0; right: 0; max-height: min(330px, 40dvh); overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; box-shadow: var(--clay-raised); z-index: 10; padding: 7px; }
   .slash-picker button { display: grid; gap: 5px; width: 100%; padding: 12px; min-height: 44px; text-align: left; background: transparent; border: 0; border-radius: 12px; color: var(--text); }
   .slash-picker [aria-selected='true'] button, .slash-picker button:hover { background: var(--accent-soft); }

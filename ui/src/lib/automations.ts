@@ -35,6 +35,20 @@ export const runLabels: Record<AutomationRun['status'], string> = {
   running: 'Running', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped', skipped: 'Skipped'
 };
 
+export const runOutcomeDescriptions: Record<AutomationRun['status'], string> = {
+  running: 'This run is still active. Captured output becomes available after the run ends.',
+  succeeded: 'All configured steps completed successfully.',
+  failed: 'The run did not complete successfully. See the captured output for details.',
+  stopped: 'The run was stopped. Steps that had not started were not run.',
+  skipped: 'A precondition did not pass, so the main actions did not run. Finalizers may still have run.'
+};
+
+export function automationRunTiming(run: Pick<AutomationRun, 'status' | 'startedAt' | 'finishedAt'>): { endedAt: string | null; duration: string } {
+  if (run.status === 'running') return { endedAt: null, duration: 'In progress' };
+  if (run.finishedAt === null) return { endedAt: 'Not recorded', duration: 'Not recorded' };
+  return { endedAt: automationTime(run.finishedAt), duration: automationDuration(run.startedAt, run.finishedAt) };
+}
+
 export function automationDuration(start: number, end: number | null): string {
   if (end === null) return 'In progress';
   const seconds = Math.max(0, Math.round((end - start) / (start < 1e12 ? 1 : 1000)));

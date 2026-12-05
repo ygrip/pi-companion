@@ -7,7 +7,7 @@ export type AskInput = Omit<AskRequest, "requestId" | "createdAt">;
 /** What the dialog relay needs from the bridge. */
 export interface AskChannel {
   /** Resolves with the answers, or null when withdrawn (signal) or dismissed in the companion UI. */
-  ask(request: AskInput, signal?: AbortSignal): Promise<AskAnswers | null>;
+  ask(request: AskInput, signal?: AbortSignal): Promise<AskAnswers | null | undefined>;
 }
 
 const RELAYED = Symbol.for("pi-companion.dialog-relay");
@@ -93,9 +93,16 @@ async function race<T>(
   const controller = new AbortController();
   const signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal;
   try {
-    const outcome = await Promise.race([
-      local(signal).then(value => ({ value })),
-      channel.ask(request, signal).then(answers => ({ answers }))
+    const localResult = local(signal).then(value => ({ value }));
+    type Outcome = { value: T } | { answers: AskAnswers | null };
+    const outcome = await Promise.race<Outcome>([
+      localResult,
+      channel.ask(request, signal).then<Outcome>(answers => {
+        // Removing sharing withdraws only the remote contender; unlike an
+        // explicit remote cancellation, it must leave the host dialog alone.
+        if (answers === undefined) return localResult;
+        return { answers };
+      })
     ]);
     if ("value" in outcome) return outcome.value;
     return outcome.answers ? fromAnswers(outcome.answers) : dismissed;
@@ -200,7 +207,7 @@ export class ToolDialogRelay {
     const active: ActiveToolAsk = { toolCallId, adapter, questions, next: 0, current: -1, controller: new AbortController() };
     this.active = active;
     void this.channel.ask({ source: "tool", questions }, active.controller.signal).then(answers => {
-      if (this.active !== active || active.controller.signal.aborted) return;
+      if (this.active !== active || active.controller.signal.aborted || answers === undefined) return;
       active.answers = answers;
       active.finish?.(this.resultFor(active, active.current));
       active.finish = undefined;

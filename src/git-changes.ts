@@ -11,7 +11,16 @@ const MAX_NEW_FILE = 256 * 1024;
 const MAX_NEW_PREVIEWS = 200;
 const MAX_WORKTREES = 64;
 const GENERATED = /(?:^|\/)(?:node_modules|\.git|\.svelte-kit|\.next|target|dist|build)(?:\/|$)/;
-const git = async (cwd: string, args: string[]) => (await exec('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, maxBuffer: MAX_OUTPUT, timeout: 15_000 })).stdout;
+// Pi may be launched with GIT_DIR, GIT_WORK_TREE or a temporary index
+// inherited from a script. Changes reviews the selected checkout's own Git
+// state, not that ambient repository, index, config or pathspec override.
+function gitEnvironment() {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  return { ...env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
+}
+
+const git = async (cwd: string, args: string[]) => (await exec('git', ['-c', 'core.fsmonitor=false', '-c', 'core.quotePath=true', ...args], { cwd, env: gitEnvironment(), maxBuffer: MAX_OUTPUT, timeout: 15_000 })).stdout;
+const gitLine = (text: string) => text.replace(/\n$/, '');
 
 export function gitChangesError(error: unknown): string {
   const failure = error && typeof error === 'object' ? error as { code?: unknown; stderr?: unknown } : {};
@@ -42,13 +51,17 @@ function within(root: string, path: string) {
 async function newFilePatch(root: string, path: string): Promise<string> {
   const quotePath = (value: string) => '"' + value.replace(/["\\\x00-\x1f\x7f]/g, char => char === '"' || char === '\\' ? '\\' + char : '\\' + char.charCodeAt(0).toString(8).padStart(3, '0')) + '"';
   const a = quotePath('a/' + path), b = quotePath('b/' + path);
-  const header = `diff --git ${a} ${b}\nnew file mode 100644\n--- /dev/null\n+++ ${b}\n`;
+  const patchHeader = (mode: string) => `diff --git ${a} ${b}\nnew file mode ${mode}\n`;
+  const contentsHeader = `--- /dev/null\n+++ ${b}\n`;
+  let header = patchHeader('100644') + contentsHeader;
   if (GENERATED.test(path)) return header + 'Preview omitted for generated files.\n';
   const absolute = resolve(root, path);
   if (!within(root, absolute)) throw new Error('Untracked file is outside the selected worktree.');
   // Never follow a symlink to a file or directory outside the selected checkout.
   const stat = await lstat(absolute);
   if (stat.isSymbolicLink() || !stat.isFile()) return header + 'Preview omitted for a symlink or non-regular file.\n';
+  const mode = stat.mode & 0o111 ? '100755' : '100644';
+  header = patchHeader(mode) + contentsHeader;
   const canonical = await realpath(absolute);
   if (!within(root, canonical)) return header + 'Preview omitted for a file outside the selected worktree.\n';
   if (stat.size > MAX_NEW_FILE) return header + 'Preview omitted: new file exceeds 256 KiB.\n';
@@ -61,11 +74,11 @@ async function newFilePatch(root: string, path: string): Promise<string> {
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
     if (bytesRead > MAX_NEW_FILE) return header + 'Preview omitted: new file exceeds 256 KiB.\n';
     const content = bytes.subarray(0, bytesRead);
-    const binary = `diff --git ${a} ${b}\nnew file mode 100644\nBinary files /dev/null and ${b} differ\n`;
+    const binary = patchHeader(mode) + `Binary files /dev/null and ${b} differ\n`;
     if (content.includes(0)) return binary;
     if (!content.length) return header;
     let text: string;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(content); }
+    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content); }
     catch { return binary; }
     const lines = text.split('\n');
     if (text.endsWith('\n')) lines.pop();
@@ -77,21 +90,23 @@ async function newFilePatch(root: string, path: string): Promise<string> {
 
 /** Only Git-registered worktrees of the session repository may be selected. */
 export async function readGitChanges(cwd: string, staged: boolean, requestedWorktree?: string, touchedPaths?: readonly string[]): Promise<GitChanges> {
+  if (requestedWorktree && !isAbsolute(requestedWorktree)) throw new Error('Select a registered worktree by its full path.');
   const scope = touchedPaths === undefined ? undefined : new Set(await Promise.all(touchedPaths.map(async path => {
     const absolute = resolve(cwd, path);
     let parent = dirname(absolute);
     for (;;) {
       try { return resolve(await realpath(parent), relative(parent, absolute)); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
         const next = dirname(parent);
         if (next === parent) throw error;
         parent = next;
       }
     }
   })));
-  const sessionRoot = await realpath((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
-  const commonDir = await realpath(resolve(sessionRoot, (await git(sessionRoot, ['rev-parse', '--git-common-dir'])).trim()));
+  const sessionRoot = await realpath(gitLine(await git(cwd, ['rev-parse', '--show-toplevel'])));
+  const commonDir = await realpath(resolve(sessionRoot, gitLine(await git(sessionRoot, ['rev-parse', '--git-common-dir']))));
   const listing = await git(sessionRoot, ['worktree', 'list', '--porcelain', '-z']);
   const records: { path: string; branch: string }[] = [];
   for (const block of listing.split('\0\0')) {
@@ -108,9 +123,9 @@ export async function readGitChanges(cwd: string, staged: boolean, requestedWork
     let path = record.path;
     try {
       path = await realpath(path);
-      const treeCommonDir = await realpath(resolve(path, (await git(path, ['rev-parse', '--git-common-dir'])).trim()));
+      const treeCommonDir = await realpath(resolve(path, gitLine(await git(path, ['rev-parse', '--git-common-dir']))));
       if (treeCommonDir !== commonDir) throw new Error('The worktree no longer belongs to this session repository.');
-      const entries = statusEntries(await git(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']))
+      const entries = statusEntries(await git(path, ['status', '--porcelain=v1', '-z', '--renames', '--untracked-files=all', '--ignore-submodules=none']))
         .filter(entry => !scope || scope.has(resolve(path, entry.path)) || Boolean(entry.oldPath && scope.has(resolve(path, entry.oldPath))));
       const tree: GitWorktree = { path, branch: record.branch, changedFiles: entries.length, stagedFiles: entries.filter(item => item.staged).length, unstagedFiles: entries.filter(item => item.unstaged || item.untracked).length };
       worktrees.push(tree);
@@ -125,7 +140,7 @@ export async function readGitChanges(cwd: string, staged: boolean, requestedWork
   let diff = '';
   const paths = [...new Set(selectedEntries.flatMap(entry => entry.oldPath ? [entry.path, entry.oldPath] : [entry.path]))];
   try {
-    if (!scope || paths.length) diff = await git(selected, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', ...(staged ? ['--cached'] : []), ...(scope ? ['--', ...paths.map(path => ':(literal)' + path)] : [])]);
+    if (!scope || paths.length) diff = await git(selected, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--ignore-submodules=none', '--submodule=short', '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ', ...(staged ? ['--cached'] : []), ...(scope ? ['--', ...paths.map(path => ':(literal)' + path)] : [])]);
   } catch (error) {
     if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error;
     warnings.push('Patch output exceeds 4 MiB. The changed-file list is still complete; previews are unavailable for tracked files.');

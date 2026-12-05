@@ -43,3 +43,26 @@ test('empty changes have no files and diff classes do not collide with upload ca
   assert.equal(diffLineClass('-removed'), 'del');
   assert.equal(diffLineClass('@@ -1 +1 @@'), 'hunk');
 });
+
+test('per-line patch styles respect hunk boundaries and combined prefix columns', () => {
+  const [file, combined] = splitChangedFiles([
+    'diff --git a/file b/file', '--- a/file', '+++ b/file', '@@ -1 +1 @@',
+    '--- deleted source text', '+++ added source text', 'diff --cc combined', '@@@ -1 -1 +1 @@@',
+    ' -deleted from second parent', ' +added to second parent'
+  ].join('\n'));
+  assert.deepEqual(file.lineClasses, ['file-header', '', '', 'hunk', 'del', 'add']);
+  assert.equal(file.additions, 1);
+  assert.equal(file.deletions, 1);
+  assert.deepEqual(combined.lineClasses, ['file-header', 'hunk', 'del', 'add']);
+  assert.equal(combined.additions, 1);
+  assert.equal(combined.deletions, 1);
+});
+
+test('copy metadata and literal trailing spaces are kept in structured previews', () => {
+  const [copy] = splitChangedFiles('diff --git a/original file b/copied file \nsimilarity index 100%\ncopy from original file\ncopy to copied file ',
+    [{ path: 'copied file ', untracked: false }]);
+  assert.equal(copy.path, 'copied file ');
+  assert.equal(copy.oldPath, 'original file');
+  assert.equal(copy.isCopy, true);
+  assert.equal(copy.previewUnavailable, false);
+});

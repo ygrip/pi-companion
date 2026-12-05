@@ -20,7 +20,21 @@ import type { AskAnswers, AskRequest, GitWorktree, PairedDevice, Pairing, Sessio
 const TOKEN_KEY = 'piCompanionDeviceToken';
 
 type Diff = { staged: boolean; text: string; at: number; error?: string; scope?: 'session'; files?: { path: string; untracked: boolean }[]; worktree?: string; branch?: string; worktrees?: GitWorktree[]; warnings?: string[]; loading?: boolean };
+type SessionDelta =
+  | { type: 'usage.snapshot'; session: UsageSnapshot }
+  | { type: 'session.register'; session: Session }
+  | { type: 'session.removed'; sessionId: string }
+  | { type: 'session.update'; sessionId: string; patch?: Partial<Session> };
+export type CommandOutcome = { status: 'accepted' | 'rejected' | 'unknown'; message?: string };
+export type QuotaRefreshResult = { requestId: string; status: 'updated' | 'cooldown' | 'unavailable' | 'failed'; retryAt?: string };
 type UploadPolicy = { maxUploadMb: number; allowedUploadTypes: string[] };
+
+function newRequestId() {
+  // randomUUID is restricted to secure contexts; Companion also serves a
+  // user-controlled LAN workspace over plain HTTP.
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 class Companion {
   booted = $state(false);
@@ -39,7 +53,11 @@ class Companion {
   activity = $state.raw<Record<string, ActivityEntry[]>>({});
   files = $state.raw<Record<string, TempFile[]>>({});
   diffs = $state.raw<Record<string, Diff>>({});
+  private quotaResults = $state.raw<Record<string, QuotaRefreshResult[]>>({});
   private diffRequests = new Map<string, string>();
+  private sessionRefresh?: Promise<void>;
+  private sessionBuffer?: SessionDelta[];
+  private pendingCommands = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; resolve: (outcome: CommandOutcome) => void }>();
 
   private live = new LiveConnection({
     enabled: () => this.booted && this.paired && navigator.onLine !== false,
@@ -50,6 +68,9 @@ class Companion {
     state: (state) => {
       if (state === 'online') return; // Confirm the workspace snapshot before enabling commands.
       this.connectionEpoch++;
+      this.sessionBuffer = undefined;
+      this.sessionRefresh = undefined;
+      this.finishPendingCommands();
       this.connection = state;
       if (state === 'disconnected' || state === 'revoked') {
         clearTimeout(this.retryTimer);
@@ -155,6 +176,9 @@ class Companion {
     this.connectionError = message;
     this.connection = 'offline';
     this.connectionEpoch++;
+    this.sessionBuffer = undefined;
+    this.sessionRefresh = undefined;
+    this.finishPendingCommands();
     this.live.stop();
     this.scheduleRetry();
   }
@@ -195,37 +219,60 @@ class Companion {
    */
   async loadActivity(sessionId: string) {
     if (this.activityBuffer.has(sessionId)) return;
-    this.activityBuffer.set(sessionId, []);
+    const buffered: any[] = [];
+    this.activityBuffer.set(sessionId, buffered);
     if (!this.activitySeq.has(sessionId)) this.activitySeq.set(sessionId, 0);
     try {
       const log = await this.request<{ seq: number; messages: unknown[] }>('/api/sessions/' + encodeURIComponent(sessionId) + '/activity');
-      if (!log || !Array.isArray(log.messages)) return;
+      if (!log || !Array.isArray(log.messages) || this.activityBuffer.get(sessionId) !== buffered) return;
       let entries = replayActivity(log.messages);
       let seq = Number(log.seq) || 0;
-      for (const message of this.activityBuffer.get(sessionId) ?? []) {
+      for (const message of buffered) {
         if (typeof message.seq === 'number' && message.seq <= seq) continue;
         entries = reduceBridgeMessage(entries, message);
         if (typeof message.seq === 'number') seq = message.seq;
       }
       this.activitySeq.set(sessionId, seq);
       this.activity = { ...this.activity, [sessionId]: entries };
+      buffered.length = 0;
     } finally {
-      this.activityBuffer.delete(sessionId);
+      if (this.activityBuffer.get(sessionId) === buffered) {
+        this.activityBuffer.delete(sessionId);
+        // A failed history request must not discard live data received meanwhile.
+        for (const message of buffered) this.handleBridge(sessionId, message);
+      }
     }
   }
 
-  async refreshSessions() {
-    const result = await this.request<{ sessions: Session[]; usageSnapshots?: UsageSnapshot[] }>('/api/sessions');
-    if (!result || !Array.isArray(result.sessions)) {
-      const error = new WorkspaceConnectionError('The workspace returned an invalid session list. Check the tunnel URL and retry.');
-      this.unavailable(error.message);
-      throw error;
-    }
-    this.sessions = sortSessions(result.sessions);
-    this.usageSnapshots = retainUsageSnapshots(
-      Array.isArray(result.usageSnapshots) ? result.usageSnapshots : this.usageSnapshots,
-      this.sessions, this.remote
-    );
+  refreshSessions(): Promise<void> {
+    if (this.sessionRefresh) return this.sessionRefresh;
+    const buffered: SessionDelta[] = [];
+    const epoch = this.connectionEpoch;
+    this.sessionBuffer = buffered;
+    const refresh = (async () => {
+      try {
+        const result = await this.request<{ sessions: Session[]; usageSnapshots?: UsageSnapshot[] }>('/api/sessions');
+        if (this.sessionBuffer !== buffered || epoch !== this.connectionEpoch) return;
+        if (!result || !Array.isArray(result.sessions)) {
+          const error = new WorkspaceConnectionError('The workspace returned an invalid session list. Check the tunnel URL and retry.');
+          this.unavailable(error.message);
+          throw error;
+        }
+        this.sessions = sortSessions(result.sessions);
+        this.usageSnapshots = retainUsageSnapshots(
+          Array.isArray(result.usageSnapshots) ? result.usageSnapshots : this.usageSnapshots,
+          this.sessions, this.remote
+        );
+        for (const message of buffered) this.applySessionDelta(message, true);
+      } finally {
+        if (this.sessionBuffer === buffered) {
+          this.sessionBuffer = undefined;
+          this.sessionRefresh = undefined;
+        }
+      }
+    })();
+    this.sessionRefresh = refresh;
+    return refresh;
   }
 
   async refreshDevices() {
@@ -246,6 +293,9 @@ class Companion {
     const { [sessionId]: _diffs, ...diffs } = this.diffs;
     this.activity = activity;
     this.activitySeq.delete(sessionId);
+    this.activityBuffer.delete(sessionId);
+    const { [sessionId]: _quota, ...quotaResults } = this.quotaResults;
+    this.quotaResults = quotaResults;
     this.files = files;
     this.diffs = diffs;
   }
@@ -324,12 +374,20 @@ class Companion {
     this.live.revoke();
     this.sessions = [];
     this.usageSnapshots = [];
+    this.sessionBuffer = undefined;
+    this.sessionRefresh = undefined;
+    this.activityBuffer.clear();
+    this.activitySeq.clear();
+    this.activity = {};
+    this.files = {};
+    this.diffs = {};
+    this.quotaResults = {};
   }
 
   /** Observer for session snapshot changes (device notifications hook in here). */
   onSessionChange?: (previous: Session, next: Session) => void;
 
-  private handle(message: any) {
+  private applySessionDelta(message: SessionDelta, replay = false) {
     switch (message.type) {
       case 'usage.snapshot':
         this.usageSnapshots = retainUsageSnapshots(this.usageSnapshots, [message.session as UsageSnapshot], this.remote);
@@ -342,19 +400,20 @@ class Companion {
         break;
       }
       case 'session.removed':
-        this.dropSession(message.sessionId);
+        if (replay) this.sessions = this.sessions.filter(session => session.id !== message.sessionId);
+        else this.dropSession(message.sessionId);
         break;
       case 'session.update': {
         const patch = message.patch ?? {};
         const known = this.sessions.some((session) => session.id === message.sessionId);
-        if (this.remote && patch.remoteEnabled === true && !known) {
+        if (!replay && this.remote && patch.remoteEnabled === true && !known) {
           void this.refreshSessions().catch(() => {});
           break;
         }
         const previous = this.sessions.find((session) => session.id === message.sessionId);
         if (previous) {
           const next = { ...previous, ...patch };
-          this.onSessionChange?.(previous, next);
+          if (!replay) this.onSessionChange?.(previous, next);
           this.usageSnapshots = retainUsageSnapshots(this.usageSnapshots, [next], this.remote);
         } else if (patch.remoteEnabled === false && this.remote) {
           this.usageSnapshots = this.usageSnapshots.filter(snapshot => snapshot.id !== message.sessionId);
@@ -366,6 +425,21 @@ class Companion {
         );
         break;
       }
+    }
+  }
+
+  private handle(message: any) {
+    switch (message.type) {
+      case 'usage.snapshot':
+      case 'session.register':
+      case 'session.removed':
+      case 'session.update':
+        this.sessionBuffer?.push(message);
+        this.applySessionDelta(message);
+        break;
+      case 'command.receipt':
+        if (message.status === 'rejected') this.applyCommandResult(message.sessionId, message);
+        break;
       case 'resync':
         // This socket fell behind and the daemon dropped frames; re-read the snapshots so a
         // missed question or status change shows up now instead of at the next reconnect.
@@ -387,6 +461,18 @@ class Companion {
 
   private handleBridge(sessionId: string, inner: any) {
     if (!sessionId || !inner) return;
+    if (inner.type === 'event' && inner.event === 'quota.refresh.result') {
+      const payload = inner.payload;
+      if (typeof payload?.requestId === 'string' && ['updated', 'cooldown', 'unavailable', 'failed'].includes(payload.status)) {
+        const result: QuotaRefreshResult = { requestId: payload.requestId, status: payload.status, retryAt: typeof payload.retryAt === 'string' ? payload.retryAt : undefined };
+        this.quotaResults = { ...this.quotaResults, [sessionId]: [...(this.quotaResults[sessionId] ?? []).filter(item => item.requestId !== result.requestId), result].slice(-12) };
+      }
+      return;
+    }
+    if (inner.type === 'event' && inner.event === 'command.result') {
+      this.applyCommandResult(sessionId, inner.payload);
+      return;
+    }
     if (inner.type === 'git.diff') {
       const expected = this.diffRequests.get(sessionId);
       if (expected && inner.requestId && inner.requestId !== expected) return;
@@ -413,10 +499,14 @@ class Companion {
     if (next !== current) this.activity = { ...this.activity, [sessionId]: next };
   }
 
-  requestDiff(sessionId: string, staged: boolean, worktree?: string): boolean {
-    const requestId = crypto.randomUUID();
+  quotaRefreshResult(sessionId: string, requestId: string): QuotaRefreshResult | undefined {
+    return this.quotaResults[sessionId]?.find(result => result.requestId === requestId);
+  }
+
+  requestDiff(sessionId: string, staged: boolean, worktree?: string, scope: "session" | "worktree" = "session"): boolean {
+    const requestId = newRequestId();
     this.diffRequests.set(sessionId, requestId);
-    if (!this.send(sessionId, { type: 'git_diff', staged, worktree, requestId })) { this.diffRequests.delete(sessionId); return false; }
+    if (!this.send(sessionId, { type: 'git_diff', staged, worktree, requestId, scope })) { this.diffRequests.delete(sessionId); return false; }
     const previous = this.diffs[sessionId];
     this.diffs = { ...this.diffs, [sessionId]: { staged, text: '', at: Date.now(), worktree: worktree ?? previous?.worktree,
       branch: previous?.worktree === worktree ? previous?.branch : undefined, worktrees: previous?.worktrees, loading: true } };
@@ -428,6 +518,41 @@ class Companion {
     if ((session?.readOnly || session?.automationId) && command.type !== 'ask_answer' && command.type !== 'ask_cancel') return false;
     if (this.connection !== 'online') return false;
     return this.live.send(JSON.stringify({ sessionId, command }));
+  }
+
+  /** Wait for Pi's final result, not just the browser socket or bridge queue. Never auto-resend. */
+  async submitCommand(sessionId: string, command: Record<string, unknown>): Promise<CommandOutcome> {
+    const session = this.session(sessionId);
+    if (!session || (session.status === 'stopped' || session.status === 'reconnecting') || session.readOnly || session.automationId) {
+      return { status: 'rejected', message: 'This session is not available for commands.' };
+    }
+    if (this.connection !== 'online') return { status: 'rejected', message: 'Not connected. Nothing was sent.' };
+    const requestId = newRequestId();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => this.finishCommand(requestId, { status: 'unknown' }), 15_000);
+      this.pendingCommands.set(requestId, { sessionId, timer, resolve });
+      if (!this.live.send(JSON.stringify({ sessionId, command, requestId }))) {
+        this.finishCommand(requestId, { status: 'rejected', message: 'Not connected. Nothing was sent.' });
+      }
+    });
+  }
+
+  private applyCommandResult(sessionId: string, result: any) {
+    if (!result || typeof result.requestId !== 'string' || (result.status !== 'accepted' && result.status !== 'rejected')) return;
+    if (this.pendingCommands.get(result.requestId)?.sessionId !== sessionId) return;
+    this.finishCommand(result.requestId, { status: result.status, message: typeof result.message === 'string' ? result.message.slice(0, 500) : undefined });
+  }
+
+  private finishCommand(requestId: string, outcome: CommandOutcome) {
+    const pending = this.pendingCommands.get(requestId);
+    if (!pending) return;
+    this.pendingCommands.delete(requestId);
+    clearTimeout(pending.timer);
+    pending.resolve(outcome);
+  }
+
+  private finishPendingCommands() {
+    for (const requestId of this.pendingCommands.keys()) this.finishCommand(requestId, { status: 'unknown' });
   }
 
   prompt(sessionId: string, text: string, steer: boolean) {

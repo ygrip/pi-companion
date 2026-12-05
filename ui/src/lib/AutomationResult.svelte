@@ -30,7 +30,7 @@
 <section class="automation-result" aria-label="Run output" use:previewLinks={{ onpreview: showPreview, onerror: previewError }}>
   <div class="result-toolbar"><div><h2>Run output</h2><p class="subtle">{raw ? 'Original captured output' : 'Markdown, tables, ADF & structured JSON'}</p></div><div class="result-controls"><button class="btn btn-sm" aria-pressed={raw} onclick={() => raw = !raw}><Icon name="file" size={15} />{raw ? 'Formatted view' : 'Raw output'}</button><button class="btn btn-sm" onclick={copy}><Icon name="copy" size={15} />{copied ? 'Copied' : 'Copy'}</button></div></div>
   {#if copyError}<p role="status" class="subtle">{copyError}</p>{/if}
-  {#if !text}<div class="automation-empty"><Icon name="chat" size={28} /><p>{running ? 'The run is working. Output is captured when each step finishes.' : 'No output was recorded for this run.'}</p></div>
+  {#if !text}<div class="automation-empty"><Icon name="chat" size={28} /><p>{running ? 'Captured output will appear after the run ends.' : 'No output was recorded for this run.'}</p></div>
   {:else if raw}<pre class="raw-output">{text}</pre>
   {:else}
     {#each sections as section, index (`${index}-${section.title}`)}

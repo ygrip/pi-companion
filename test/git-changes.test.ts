@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -197,12 +197,88 @@ test('session scope does not map a main-checkout edit onto a different worktree'
   assert.match(workerResult.diff, /worker change/);
 }));
 
-test('Changes refreshes on open, labels workspace and distinguishes new files', () => {
+test('review ignores ambient Git repository, index and pathspec routing', () => repository(async (repo, directory) => {
+  const worker = join(directory, 'worker');
+  await git(repo, 'worktree', 'add', '-q', '-b', 'isolation', worker, 'HEAD');
+  await writeFile(join(repo, 'tracked.txt'), 'wrong primary checkout\n');
+  await writeFile(join(worker, 'tracked.txt'), 'selected linked checkout\n');
+  const overrides = {
+    GIT_DIR: join(repo, '.git'), GIT_WORK_TREE: repo, GIT_INDEX_FILE: join(repo, '.git', 'index'),
+    GIT_LITERAL_PATHSPECS: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.noprefix', GIT_CONFIG_VALUE_0: 'true'
+  };
+  const saved = Object.entries(overrides).map(([key, value]) => {
+    const prior = process.env[key];
+    process.env[key] = value;
+    return [key, prior] as const;
+  });
+  try {
+    const review = await readGitChanges(worker, false, worker, [join(worker, 'tracked.txt')]);
+    assert.equal(review.worktree, worker);
+    assert.deepEqual(review.files, [{ path: 'tracked.txt', untracked: false }]);
+    assert.match(review.diff, /diff --git a\/tracked.txt b\/tracked.txt/);
+    assert.match(review.diff, /selected linked checkout/);
+    assert.doesNotMatch(review.diff, /wrong primary checkout/);
+  } finally {
+    for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+}));
+
+test('split staged/unstaged reviews retain their own changes to one file and untracked additions', () => repository(async repo => {
+  await writeFile(join(repo, 'tracked.txt'), 'staged content\n');
+  await git(repo, 'add', 'tracked.txt');
+  await writeFile(join(repo, 'tracked.txt'), '+++ unstaged content\n');
+  await writeFile(join(repo, 'new.txt'), 'untracked content\n');
+  const staged = await readGitChanges(repo, true);
+  const unstaged = await readGitChanges(repo, false);
+  assert.match(staged.diff, /\+staged content/);
+  assert.doesNotMatch(staged.diff, /unstaged content|untracked content/);
+  assert.match(unstaged.diff, /-staged content/);
+  const tracked = splitChangedFiles(unstaged.diff, unstaged.files).find(file => file.path === 'tracked.txt')!;
+  assert.equal(tracked.lineClasses[tracked.lines.indexOf('++++ unstaged content')], 'add');
+  assert.match(unstaged.diff, /untracked content/);
+}));
+
+test('rename status and patch agree despite local rename configuration', () => repository(async repo => {
+  await git(repo, 'config', 'status.renames', 'false');
+  await git(repo, 'config', 'diff.renames', 'false');
+  await git(repo, 'mv', 'tracked.txt', 'renamed.txt');
+  const result = await readGitChanges(repo, true, undefined, [join(repo, 'tracked.txt')]);
+  assert.deepEqual(result.files, [{ path: 'renamed.txt', untracked: false }]);
+  assert.equal(splitChangedFiles(result.diff, result.files)[0].oldPath, 'tracked.txt');
+  assert.match(result.diff, /rename from tracked.txt/);
+}));
+
+test('space-bearing checkout and literal binary/mode-only filenames remain selectable', { skip: process.platform === 'win32' }, () => repository(async (repo, directory) => {
+  const worker = join(directory, 'worker ');
+  await git(repo, 'worktree', 'add', '-q', '-b', 'space', worker, 'HEAD');
+  const bin = 'ambiguous b/file.bin', mode = 'ambiguous b/mode.sh ', text = ' trailing.txt ';
+  await mkdir(join(worker, 'ambiguous b'));
+  await writeFile(join(worker, bin), Buffer.from([0, 1, 2]));
+  await writeFile(join(worker, mode), 'echo fixture\n', { mode: 0o644 });
+  await writeFile(join(worker, text), 'original\n');
+  await git(worker, 'add', '.');
+  await git(worker, 'commit', '-qm', 'ambiguous paths');
+  await writeFile(join(worker, bin), Buffer.from([0, 1, 4]));
+  await chmod(join(worker, mode), 0o755);
+  await writeFile(join(worker, text), 'replacement\n');
+  const result = await readGitChanges(worker, false);
+  assert.equal(result.worktree, worker);
+  const files = splitChangedFiles(result.diff, result.files);
+  assert.equal(files.find(file => file.path === bin)?.binary, true);
+  assert.equal(files.find(file => file.path === mode)?.previewUnavailable, false);
+  assert.equal(files.find(file => file.path === text)?.additions, 1);
+}));
+
+test('Changes refreshes on open and distinguishes active session lineage from explicit worktree review', () => {
   const page = readFileSync(new URL('../ui/src/routes/sessions/[id]/+page.svelte', import.meta.url), 'utf8');
   const store = readFileSync(new URL('../ui/src/lib/companion.svelte.ts', import.meta.url), 'utf8');
+  const bridge = readFileSync(new URL('../src/bridge.ts', import.meta.url), 'utf8');
   assert.match(page, /if \(next === 'changes'\) loadDiff\(\)/);
   assert.match(page, /<label for="changes-worktree">Worktree<\/label>/);
   assert.match(page, /<details class="review-options">/);
+  assert.match(page, />Session edits<\/button>/);
+  assert.match(page, />Entire worktree<\/button>/);
+  assert.match(bridge, /scope === "worktree" \? undefined : sessionChangedPaths\(manager\?\.getBranch\?\.\(\)/);
   assert.match(page, /diff\?\.scope === 'session'/);
   assert.match(page, /class:reviewing=\{tab === 'changes'\}/);
   assert.match(store, /scope: inner\.scope === 'session'/);

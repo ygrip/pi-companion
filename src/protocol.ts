@@ -77,7 +77,8 @@ export type SessionSnapshot = {
   effort?: string | null;
   telemetry?: SessionTelemetry;
   remoteEnabled: boolean;
-  commands?: { name: string; description?: string; source: 'extension' | 'prompt' | 'skill' }[];
+  commands?: { name: string; description?: string; source: 'native' | 'extension' | 'prompt' | 'skill' }[];
+  compacting?: boolean;
   connectedAt: string;
   /** Questions waiting for an answer. Kept in the snapshot so late-joining browsers see them. */
   asks: AskRequest[];
@@ -92,8 +93,10 @@ export type BrowserCommand =
   | { type: "prompt"; text: string }
   | { type: "steer"; text: string }
   | { type: "abort" }
+  | { type: "compact"; instructions?: string }
+  | { type: "quota_refresh"; requestId: string }
   | { type: "plan"; text?: string }
-  | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string }
+  | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string; scope?: "session" | "worktree" }
   | { type: "ask_answer"; requestId: string; answers: AskAnswers }
   | { type: "ask_cancel"; requestId: string };
 
@@ -106,7 +109,7 @@ export type BridgeMessage =
   | { type: "error"; message: string };
 
 export type ServerMessage =
-  | { type: "command"; command: BrowserCommand }
+  | { type: "command"; command: BrowserCommand; requestId?: string }
   | { type: "temp.files"; files: TempFile[] }
   | { type: "file.delete.result"; requestId: string; ok: boolean; error?: string }
   | { type: "ping" };
