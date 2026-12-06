@@ -168,9 +168,12 @@ export default function companionExtension(pi: ExtensionAPI) {
   });
   pi.on("message_end", (event, ctx) => {
     bridge.setContext(ctx);
-    const message = event.message as { customType?: string; details?: unknown };
-    if (message.customType === 'pi-jar.shell' || message.customType === 'pi-jar.subagent') {
-      bridge.ingestBackgroundWork(message.customType, message.details);
+    const message = event.message as { customType?: string; details?: unknown; content?: unknown };
+    if (message.customType === 'pi-jar.shell') bridge.ingestBackgroundWork(message.customType, message.details);
+    if (message.customType === 'pi-jar.subagent') {
+      const details = message.details && typeof message.details === 'object' && !Array.isArray(message.details)
+        ? message.details as Record<string, unknown> : {};
+      bridge.ingestBackgroundWork(message.customType, { ...details, messageContent: message.content });
     }
     if (event.message.role === "user") {
       const content = event.message.content;

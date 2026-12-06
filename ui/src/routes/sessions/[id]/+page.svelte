@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { page } from '$app/state';
   import { beforeNavigate } from '$app/navigation';
   import ArtifactPreview from '#lib/ArtifactPreview.svelte';
@@ -22,7 +22,7 @@
   import { isShellTool, shellLabel } from '#lib/shell-activity.ts';
   import type { TempFile } from '#lib/types.ts';
   import { attachmentPrompt, canPreviewAttachment, validateAttachment } from '#lib/attachments.ts';
-  import { filterChangedFiles, splitChangedFiles } from '#lib/diff.ts';
+  import { filterChangedFiles, numberDiffLines, replacementDiff, splitChangedFiles } from '#lib/diff.ts';
 
   /** A tool entry's body is its arguments, then "\n→ " and the result once it finishes. */
   function toolParts(entry: ActivityEntry) {
@@ -264,7 +264,8 @@
     slashIndex = 0;
     void tick().then(() => { promptEl?.focus(); autosize(); });
   }
-  let infoOpen = $state(false);
+  let infoDialog = $state<HTMLDialogElement | null>(null);
+  let infoTrigger = $state<HTMLButtonElement | null>(null);
   let askOpen = $state(false);
   let backgroundDialog = $state<HTMLDialogElement | null>(null);
   let backgroundDetailDialog = $state<HTMLDialogElement | null>(null);
@@ -304,6 +305,7 @@
   }
   function focusSessionMenu() { menuEl?.querySelector<HTMLElement>('summary')?.focus(); }
   const backgroundStatus = (item: { id: string; state?: string }, fallback: string) => item.state ?? fallback;
+  const backgroundPreview = (output?: string) => output?.split(/\r?\n/).find(line => line.trim() && !/^(stdout|stderr):\s*$/i.test(line.trim()))?.trim();
   type DraftAttachment = { key: number; sessionId: string; file: File; preview: string; previewUnavailable?: boolean; status: 'uploading' | 'ready' | 'error'; error: string; uploaded?: TempFile };
   let attachmentKey = 0;
   let draftGeneration = 0;
@@ -374,7 +376,7 @@
     backgroundDialog?.close();
     changeDialog?.close();
     taskDialog?.close();
-    infoOpen = false;
+    infoDialog?.close();
     follow = true;
     unseen = 0;
     if (session && !ended && !readOnly) void companion.refreshFiles(id).catch(() => {});
@@ -444,8 +446,13 @@
     if (menuEl) menuEl.open = false;
     tab = next;
     if (next === 'files') void companion.refreshFiles(id).catch(() => {});
-    if (next === 'changes') loadDiff();
   }
+
+  // Re-request the patch when a workspace or session reconnects while review is open.
+  $effect(() => {
+    if (tab !== 'changes' || readOnly || ended || reconnecting || companion.connection !== 'online') return;
+    untrack(() => { if (session) loadDiff(); });
+  });
 
   function menuKey(event: KeyboardEvent) {
     if (event.key !== 'Escape' || !menuEl?.open) return;
@@ -622,9 +629,15 @@
 
 {#snippet fileContent(replacements: ReturnType<typeof fileReplacements>, written: boolean)}
   {#each replacements as replacement, index (index)}
-    <div class="edit-pair">
-      {#if replacement.before !== undefined}<div><b>Before</b><pre class="old-snippet">{replacement.before || '(empty)'}</pre></div>{/if}
-      {#if replacement.after !== undefined}<div><b>{written ? 'Written content' : 'After'}</b><pre class="new-snippet">{replacement.after || '(empty)'}</pre></div>{/if}
+    {@const patch = replacementDiff(replacement.before, replacement.after)}
+    <div class="edit-patch">
+      <div class="edit-patch-title"><Icon name="diff" size={14} />{written ? 'Written content · previous file not captured' : `Edit ${index + 1} · captured lines`}</div>
+      {#if patch.length}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users must be able to scroll long patch lines) -->
+        <div class="edit-patch-scroll" role="region" aria-label={written ? 'Written lines' : `Patch for edit ${index + 1}`} tabindex="0">
+          <pre>{#each patch as line, lineIndex (lineIndex)}<span class="edit-patch-line {line.kind}">{line.marker} {line.text}</span>{/each}</pre>
+        </div>
+      {:else}<p>No text changes in the captured lines.</p>{/if}
     </div>
   {/each}
 {/snippet}
@@ -648,7 +661,7 @@
     <header class="head">
       <a class="btn btn-ghost btn-icon" href="/sessions" aria-label="All sessions"><Icon name="back" /></a>
       <h1 class="title">
-        <button aria-expanded={infoOpen} aria-controls="session-info" aria-label="Session information: {sessionTitle(session)}. Status: {statusLabel[session.status]}" title="Show session information" onclick={() => (infoOpen = !infoOpen)}>
+        <button type="button" aria-haspopup="dialog" aria-controls="session-info" bind:this={infoTrigger} aria-label="Session information: {sessionTitle(session)}. Status: {statusLabel[session.status]}" title="Show session information" onclick={() => infoDialog?.showModal()}>
           <span class="dot {session.status} session-dot" aria-hidden="true"></span>
           <span class="title-copy"><strong>{sessionTitle(session)}</strong><small>{statusLabel[session.status]} · {prettyPath(session.cwd)}</small></span>
           <Icon name="chevron" size={16} class="caret" />
@@ -680,24 +693,27 @@
       </details>
     </header>
 
-    <div class="info chips" id="session-info" hidden={!infoOpen}>
-      <span class="chip"><span class="dot {session.status}" aria-hidden="true"></span><span>Status: {statusLabel[session.status]}</span></span>
-      <span class="chip mono" title={session.cwd}><Icon name="folder" size={13} /><span>{prettyPath(session.cwd)}</span></span>
-      {#if session.mainModel}<span class="chip"><Icon name="sparkle" size={13} /><span>{session.mainModel}</span></span>{/if}
-      {#if session.effort}<span class="chip"><Icon name="brain" size={13} /><span>{session.effort}</span></span>{/if}
-      <span class="chip" title={session.telemetry?.context?.source ? `Reported by ${session.telemetry.context.source}${ended ? ' · last session snapshot' : ''}` : 'Context usage is unavailable until Pi or an extension reports it.'}>
-        <Icon name="activity" size={13} /><span>Context{ended ? ' (last report)' : ''}: {contextUsage(session.telemetry?.context)}</span>
-      </span>
-      <span class="chip" title={session.telemetry?.cost?.source ? `Reported by ${session.telemetry.cost.source}. Estimated, not a billing total.` : 'Estimated session cost, not a billing total. Unavailable until Pi or an extension reports it.'}>
-        <span>Estimated cost: {estimatedCost(session.telemetry?.cost)}</span>
-      </span>
-      {#if companion.isAdmin}
-        <span class="chip" class:on={session.remoteEnabled}>
-          <Icon name="link" size={13} /><span>{session.remoteEnabled ? 'Shared with devices' : 'Not shared · run /companion'}</span>
-        </span>
-      {/if}
-      <span class="chip"><span>Started {relativeTime(session.connectedAt)}</span></span>
-    </div>
+    <dialog class="session-info clay" id="session-info" bind:this={infoDialog} aria-labelledby="session-info-heading" onclose={() => infoTrigger?.focus()}>
+      <header>
+        <div>
+          <p>Session details</p>
+          <h2 id="session-info-heading">{sessionTitle(session)}</h2>
+        </div>
+        <form method="dialog"><button class="btn btn-ghost btn-icon" aria-label="Close session details"><Icon name="close" size={20} /></button></form>
+      </header>
+      <dl class="session-facts">
+        <div><dt>Status</dt><dd><span class="dot {session.status}" aria-hidden="true"></span> {statusLabel[session.status]}</dd></div>
+        <div><dt>Started</dt><dd>{relativeTime(session.connectedAt)}</dd></div>
+        <div class="session-path"><dt>Working directory</dt><dd><code>{session.cwd}</code></dd></div>
+        {#if session.mainModel}<div><dt>Model</dt><dd>{session.mainModel}</dd></div>{/if}
+        {#if session.effort}<div><dt>Thinking effort</dt><dd>{session.effort}</dd></div>{/if}
+        <div><dt>Context{ended ? ' (last report)' : ''}</dt><dd title={session.telemetry?.context?.source}>{contextUsage(session.telemetry?.context)}</dd></div>
+        <div><dt>Estimated cost</dt><dd title={session.telemetry?.cost?.source}>{estimatedCost(session.telemetry?.cost)}</dd></div>
+        {#if companion.isAdmin}
+          <div class="session-path"><dt>Sharing</dt><dd>{session.remoteEnabled ? 'Shared with devices' : 'Not shared · run /companion'}</dd></div>
+        {/if}
+      </dl>
+    </dialog>
 
     <dialog class="background-popup background-list" bind:this={backgroundDialog} aria-labelledby="background-title" onclose={closeBackground}>
       <header><div><h2 id="background-title">Background work</h2><p>Shell jobs and agents from this session.{#if companion.connection !== 'online'} Showing the last report.{/if}</p></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Close background work" onclick={() => backgroundDialog?.close()}><Icon name="close" /></button></header>
@@ -710,7 +726,7 @@
           {#each shownBackgroundItems as item (item.kind + item.id)}
             <li><button type="button" class="background-item" onclick={() => openBackgroundDetail(item)} aria-haspopup="dialog">
               <span class="background-mark"><Icon name={item.icon} size={18} /></span>
-              <span class="background-item-copy"><strong>{item.name}</strong><small>{item.kind} · {item.id}</small></span>
+              <span class="background-item-copy"><strong>{item.name}</strong><small>{item.kind} · {item.id}</small>{#if backgroundPreview(item.output)}<span class="background-item-output">{backgroundPreview(item.output)}</span>{:else}<span class="background-item-output quiet">No output reported yet</span>{/if}</span>
               <span class="background-item-meta"><span class="background-state" class:active={isBackgroundActive(item)}>{backgroundStatus(item, item.kind === 'Shell' ? 'running' : 'working')}</span>{#if isBackgroundActive(item) && item.startedAt !== undefined}<small class="background-elapsed">{elapsedTime(item.startedAt, backgroundNow)} elapsed</small>{/if}</span>
               <Icon name="chevron" size={16} class="background-chevron" />
             </button></li>
@@ -1031,7 +1047,13 @@
               {#if !diff || diff.loading}
                 <p class="subtle none">{ended ? 'Changes are unavailable after the session ends.' : companion.connection !== 'online' ? 'Reconnect to your workspace to load changes.' : 'Loading changes…'}</p>
               {:else if diff.error}<p class="subtle none">Changes unavailable. {diff.error}</p>
-              {:else if !changedFiles.length}<p class="subtle none">No {diff.staged ? 'staged' : 'unstaged'} changes{diff.scope === 'session' ? ' in files with recorded session edits' : ''}.</p>
+              {:else if !changedFiles.length}
+                <div class="none">
+                  <p>No {diff.staged ? 'staged' : 'unstaged'} changes{diff.scope === 'session' ? ' in files with recorded session edits' : ''}.</p>
+                  {#if diff.scope === 'session' && !ended && !reconnecting}
+                    <button type="button" class="btn btn-sm" onclick={() => loadDiff(staged, reviewWorktree, 'worktree')}>Review entire worktree</button>
+                  {/if}
+                </div>
               {:else if !shownChangedFiles.length}<div class="none"><p>No changed files match “{diffFilter}”.</p><button type="button" class="btn btn-sm" onclick={() => (diffFilter = '')}>Clear file filter</button></div>
               {:else}
                 {#each selectedDiffFile ? [selectedDiffFile] : [] as file (file.id)}
@@ -1043,7 +1065,7 @@
                     </summary>
                     <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users must be able to scroll long patch lines) -->
                     <div class="diff-code scroll-x" tabindex="0" role="region" aria-label="Patch for {file.path}">
-                      <pre>{#each file.lines as line, index (index)}<span class={file.lineClasses[index]}>{line || ' '}</span>{/each}</pre>
+                      <pre>{#each numberDiffLines(file) as line, index (`${file.id}:${index}`)}<span class="diff-line {line.lineClass}" class:add={line.lineClass === 'add'} class:del={line.lineClass === 'del'} class:hunk={line.lineClass === 'hunk'}><span class="diff-line-number">{line.oldLine ?? ''}</span><span class="diff-line-number">{line.newLine ?? ''}</span><span class="diff-line-text">{line.text || ' '}</span></span>{/each}</pre>
                     </div>
                   </details>
                 {/each}
@@ -1082,7 +1104,9 @@
             {/if}
             <div class="prompt-row">
               {#if slashMatches.length}<div class="slash-picker" id="slash-suggestions" role="listbox" aria-label="Available slash commands">{#each slashMatches as command, index (command.name)}<div id={'slash-option-' + index} role="option" aria-selected={index === activeSlashIndex}><button type="button" tabindex="-1" onpointerdown={event => event.preventDefault()} onclick={() => chooseSlash(command.name)}><span class="slash-command"><Icon name={command.source === 'skill' ? 'brain' : command.source === 'prompt' ? 'file' : 'lightning'} size={16} /><strong>/{command.name}</strong><span class="slash-kind">{command.source === 'native' ? 'Native' : command.source === 'prompt' ? 'Template' : command.source === 'skill' ? 'Skill' : 'Extension'}</span></span>{#if command.description}<small>{command.description}</small>{/if}</button></div>{/each}</div>{/if}
-              {#if chosenCommand}<span class="composer-command chip"><code>/{chosenCommand.name}</code><span>{chosenCommand.source === 'native' ? 'Native command' : chosenCommand.description ?? 'Pi command'}</span></span>{/if}
+              {#if chosenCommand && !slashMatches.length}
+                <code class="composer-command" title={chosenCommand.description}>/{chosenCommand.name}</code>
+              {/if}
               <label class="sr-only" for="prompt">{mode === 'plan' ? 'Plan request for Pi' : 'Message Pi'}</label>
               <textarea
                 id="prompt"
@@ -1147,6 +1171,8 @@
   .background-mark { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: var(--surface-3); color: var(--text-2); }
   .background-item-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
   .background-item-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+  .background-item-output { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font: .75rem/1.4 var(--mono); }
+  .background-item-output.quiet { font-family: inherit; font-style: italic; }
   .background-item-meta { display: grid; justify-items: end; gap: 3px; text-align: right; }
   .background-item :global(.background-chevron) { flex: none; color: var(--text-2); }
   .background-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 16px 0 12px; padding: 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
@@ -1247,8 +1273,25 @@
 
   .title button:hover { background: var(--surface-2); box-shadow: var(--clay-soft); }
   .title .session-dot { flex: none; width: 10px; height: 10px; box-shadow: 0 0 0 4px var(--surface-2), var(--clay-soft); }
-  .info { border: 1px solid var(--border); border-radius: 16px; background: var(--surface); box-shadow: var(--clay-pressed); }
-  .info:not([hidden]) { padding: 10px; }
+  .session-info {
+    width: min(35rem, calc(100% - 24px));
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: clamp(14px, 4vw, 24px);
+    color: var(--text);
+    overflow: auto;
+  }
+  .session-info::backdrop { background: rgb(16 12 24 / 0.54); }
+  .session-info > header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; }
+  .session-info header p { margin: 0 0 4px; color: var(--accent-text); font-size: .82rem; font-weight: 700; }
+  .session-info h2 { margin: 0; font-size: 1.25rem; overflow-wrap: anywhere; }
+  .session-info button { min-width: 44px; min-height: 44px; border-radius: 14px; background: var(--surface-2); box-shadow: var(--clay-soft); }
+  .session-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 10px; margin: 16px 0 0; }
+  .session-facts > div { padding: 12px; border-radius: 14px; background: var(--surface-2); box-shadow: var(--clay-soft); }
+  .session-path { grid-column: 1 / -1; }
+  .session-facts dt { color: var(--text-2); font-size: .8rem; }
+  .session-facts dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+  .session-facts code { font-size: .86rem; }
 
   .title-copy { display: grid; min-width: 0; gap: 3px; }
   .title-copy strong, .title-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1261,23 +1304,10 @@
     transition: rotate 150ms var(--ease);
   }
 
-  .title button[aria-expanded='true'] :global(.caret) {
-    rotate: 90deg;
-  }
-
   .ask-count {
     cursor: pointer;
     min-height: 44px;
     min-width: 44px;
-  }
-
-  .info {
-    flex: none;
-    padding: 0 4px;
-  }
-
-  .info[hidden] {
-    display: none;
   }
 
   .panel {
@@ -1409,9 +1439,7 @@
   .change-modal-body, .change-modal-note { margin-top: 16px; }
   .change-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
   .change-actions details { width: 100%; }
-  .edit-pair b { display: block; margin: 3px 0; color: var(--text-2); font: 650 .75rem var(--sans, sans-serif); }
-  .edit-pair > div { min-width: 0; }
-  .file-change-popup .edit-pair pre { max-height: 55dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .file-change-popup .edit-patch-scroll { max-height: 50dvh; }
 
   .line.user {
     margin: 14px 0 14px clamp(0px, 4vw, 36px);
@@ -1605,27 +1633,14 @@
     margin: 4px 0;
   }
 
-  .edit-pair {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-    margin: 4px 0 4px 1.5ch;
-  }
-
-  .edit-pair pre {
-    min-width: 0;
-    padding: 6px 8px;
-    border-radius: 8px;
-    font-size: 0.76rem;
-  }
-
-  .old-snippet {
-    background: var(--diff-del);
-  }
-
-  .new-snippet {
-    background: var(--diff-add);
-  }
+  .edit-patch { min-width: 0; margin: 6px 0; border: 1px solid var(--border); border-radius: 12px; background: var(--code-bg); }
+  .edit-patch-title { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: 11px 11px 0 0; background: var(--surface-2); color: var(--text-2); font: 650 .8rem var(--sans, sans-serif); }
+  .edit-patch-scroll { overflow: auto; max-height: 30dvh; border-radius: 0 0 11px 11px; }
+  .edit-patch pre { display: grid; width: max-content; min-width: 100%; margin: 0; padding: 4px 0; font: .8rem/1.6 var(--mono); white-space: pre; overflow-wrap: normal; }
+  .edit-patch-line { display: block; padding: 0 10px; }
+  .edit-patch-line.add { background: var(--diff-add); }
+  .edit-patch-line.del { background: var(--diff-del); }
+  .edit-patch p { margin: 8px 10px; color: var(--text-2); }
 
   .error-output {
     color: var(--term-err) !important;
@@ -2046,11 +2061,16 @@
   .diff-code { min-width: 0; }
   .diff pre { margin: 0; padding: 10px 0; width: max-content; min-width: 100%; font-size: 0.8rem; line-height: 1.55; }
 
-  .diff pre > span {
-    display: block;
-    padding: 0 20px;
+  .diff pre > .diff-line {
+    display: grid;
+    grid-template-columns: 4ch 4ch minmax(max-content, 1fr);
+    min-height: 1.55em;
     white-space: pre;
   }
+  .diff-line-number { position: sticky; left: 0; display: block; padding: 0 6px; border-right: 1px solid var(--border); background: var(--surface-2); color: var(--text-3); text-align: right; user-select: none; }
+  .diff-line-text { padding: 0 12px; white-space: pre; }
+  .diff-line.hunk { position: sticky; left: 0; display: block; padding: 2px 12px; background: var(--surface-3); color: var(--accent-text); }
+  .diff-line.file-header { padding: 0 12px; color: var(--text-2); }
 
   .diff .add {
     background: var(--diff-add);
@@ -2100,37 +2120,44 @@
     text-align: left;
   }
   .ask-pill span:first-of-type { flex: 1; }
-  .prompt-row { display: flex; min-width: 0; position: relative; }
+  .prompt-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; position: relative; }
   .slash-button span { font-weight: 750; color: var(--accent-text); }
-  .sent-slash, .composer-command code { color: var(--accent-text); font-weight: 700; }
-  .composer-command { margin: 0 0 6px; max-width: 100%; overflow-wrap: anywhere; }
+  .sent-slash, .composer-command { color: var(--accent-text); font-weight: 700; }
+  .composer-command { justify-self: start; margin: 4px 6px 0; padding: 3px 8px; max-width: calc(100% - 12px); overflow-wrap: anywhere; border-radius: 8px; background: var(--accent-soft); font-size: .8rem; }
   .file-source { width: fit-content; margin-bottom: 10px; }
   .slash-picker { position: absolute; bottom: calc(100% + 12px); left: 0; right: 0; max-height: min(330px, 40dvh); overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; box-shadow: var(--clay-raised); z-index: 10; padding: 7px; }
   .slash-picker button { display: grid; gap: 5px; width: 100%; padding: 12px; min-height: 44px; text-align: left; background: transparent; border: 0; border-radius: 12px; color: var(--text); }
   .slash-picker [aria-selected='true'] button, .slash-picker button:hover { background: var(--accent-soft); }
-  .slash-command { display: flex; align-items: center; gap: 8px; font-size: .8rem; } .slash-command :global(svg) { color: var(--accent-text); }
+  .slash-command { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; font-size: .9rem; }
+  .slash-command strong { min-width: 0; overflow-wrap: anywhere; }
+  .slash-command :global(svg) { flex: none; color: var(--accent-text); }
   .slash-kind { margin-left: auto; font-size: .64rem; color: var(--text-2); background: var(--surface-2); padding: 3px 7px; border-radius: 7px; }
-  .slash-picker small { color: var(--text-2); font-size: .73rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .slash-picker small { color: var(--text-2); font-size: .8rem; line-height: 1.45; overflow-wrap: anywhere; }
+  @media (max-height: 560px) {
+    .slash-picker { position: static; max-height: min(132px, 26dvh); }
+  }
   .prompt-row textarea {
-    flex: 1;
+    width: 100%;
     min-width: 0;
     min-height: 42px;
     max-height: min(180px, 24dvh);
     padding: 10px 10px 6px;
-    border: 0;
-    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface-2);
+    box-shadow: var(--clay-pressed);
     color: var(--term-text);
     caret-color: var(--term-accent);
     font: 1rem/1.4 var(--font);
     resize: none;
     overflow-y: auto;
-    outline: none;
   }
   .prompt-row textarea::placeholder { color: var(--term-dim); }
-  .composer-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
   .mode-switch { padding: 2px; border-radius: 12px; }
   .mode-switch button { display: flex; align-items: center; gap: 4px; min-width: 44px; min-height: 44px; padding: 0 10px; font-size: 0.8rem; }
-  .composer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  .composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+  .slash-button { flex: none; min-width: 44px; min-height: 44px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); box-shadow: var(--clay-soft); }
   .attach { flex: none; width: 48px; min-width: 48px; min-height: 48px; padding: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); box-shadow: var(--clay-soft); }
   .send { width: 100%; min-height: 48px; gap: 8px; padding: 0 16px; border-radius: 14px; font-weight: 700; }
   .selected-attachments { display: flex; gap: 8px; min-width: 0; max-height: 144px; margin: 0; padding: 4px 2px; overflow: auto; list-style: none; }
@@ -2159,7 +2186,7 @@
   .ended .glyph { color: var(--term-err); }
   @media (max-width: 900px) {
     .detail { padding: 4px 8px 8px; gap: 4px; }
-    .reviewing > .head, .reviewing > .info { display: none; }
+    .reviewing > .head { display: none; }
     .reviewing .accessory-head { min-height: 44px; }
     .diff-file { margin: 6px; border-radius: 10px; }
     .diff-file-head { padding: 8px; gap: 6px; align-items: flex-start; }

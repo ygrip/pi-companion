@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { splitChangedFiles, diffLineClass } from '../ui/src/lib/diff.ts';
+import { splitChangedFiles, diffLineClass, numberDiffLines, replacementDiff } from '../ui/src/lib/diff.ts';
 
 const splitDiff = (text: string) => splitChangedFiles(text).map((file) => ({
   path: file.path, lines: file.lines, add: file.additions, del: file.deletions
@@ -56,6 +56,39 @@ test('per-line patch styles respect hunk boundaries and combined prefix columns'
   assert.deepEqual(combined.lineClasses, ['file-header', 'hunk', 'del', 'add']);
   assert.equal(combined.additions, 1);
   assert.equal(combined.deletions, 1);
+});
+
+test('numbered patches track old and new lines across context, removals, additions and hunks', () => {
+  const [file] = splitChangedFiles([
+    'diff --git a/file b/file', '--- a/file', '+++ b/file', '@@ -4,3 +8,4 @@ title',
+    ' context', '-removed', '+added one', '+added two', '\\ No newline at end of file',
+    '@@ -10 +13 @@', '-last old', '+last new'
+  ].join('\n'));
+  const lines = numberDiffLines(file);
+  assert.deepEqual(lines.slice(3, 9).map(line => [line.oldLine, line.newLine]), [
+    [null, null], [4, 8], [5, null], [null, 9], [null, 10], [null, null]
+  ]);
+  assert.deepEqual(lines.slice(9).map(line => [line.oldLine, line.newLine]), [[null, null], [10, null], [null, 13]]);
+});
+
+test('binary and omitted patch notices remain visible without fabricated source line numbers', () => {
+  const files = splitChangedFiles([
+    'diff --git a/image b/image', 'Binary files a/image and b/image differ',
+    'diff --git a/large b/large', 'Preview omitted: file exceeds limit'
+  ].join('\n'));
+  assert.ok(files[0].binary);
+  assert.deepEqual(files.map(file => numberDiffLines(file).map(line => [line.text, line.oldLine, line.newLine])), [
+    [['diff --git a/image b/image', null, null], ['Binary files a/image and b/image differ', null, null]],
+    [['diff --git a/large b/large', null, null], ['Preview omitted: file exceeds limit', null, null]]
+  ]);
+});
+
+test('chat patches show nearby context and use only the recorded before/after text', () => {
+  assert.deepEqual(replacementDiff('a\nb\nc\nd\nold\ne\nf\ng\nh', 'a\nb\nc\nd\nnew\ne\nf\ng\nh').map(line => line.marker + line.text), [
+    ' b', ' c', ' d', '-old', '+new', ' e', ' f', ' g',
+  ]);
+  assert.deepEqual(replacementDiff(undefined, 'written\n').map(line => line.marker + line.text), ['+written']);
+  assert.deepEqual(replacementDiff('same', 'same'), []);
 });
 
 test('copy metadata and literal trailing spaces are kept in structured previews', () => {

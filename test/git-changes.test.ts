@@ -273,7 +273,9 @@ test('Changes refreshes on open and distinguishes active session lineage from ex
   const page = readFileSync(new URL('../ui/src/routes/sessions/[id]/+page.svelte', import.meta.url), 'utf8');
   const store = readFileSync(new URL('../ui/src/lib/companion.svelte.ts', import.meta.url), 'utf8');
   const bridge = readFileSync(new URL('../src/bridge.ts', import.meta.url), 'utf8');
-  assert.match(page, /if \(next === 'changes'\) loadDiff\(\)/);
+  assert.match(page, /if \(tab !== 'changes'[^\n]*companion\.connection !== 'online'\) return;\s*untrack\(\(\) => \{ if \(session\) loadDiff\(\); \}\)/);
+  assert.match(page, />Review entire worktree<\/button>/);
+  assert.match(store, /Pi did not return a Git diff/);
   assert.match(page, /<label for="changes-worktree">Worktree<\/label>/);
   assert.match(page, /<details class="review-options">/);
   assert.match(page, />Session edits<\/button>/);

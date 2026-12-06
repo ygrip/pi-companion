@@ -359,20 +359,28 @@ test('daemon starts privately and remote-control alone shares with safe session 
   await commands.companion.handler('', ctx);
   assert.equal(state.sockets.length, 1, 'repeated activation does not duplicate sockets');
 
+  events.tool_execution_start({ toolCallId: 'shell-1', toolName: 'jar_shell', args: { action: 'start', command: 'long-running process' } }, ctx);
+  const shellOutput = 'output'.repeat(500);
+  const shellResult = `Started s1 · dev server · running\n${shellOutput}`;
   events.tool_execution_end({ toolCallId: 'shell-1', toolName: 'jar_shell', isError: false, result: {
-    content: [{ type: 'text', text: 'output'.repeat(500) }],
+    content: [{ type: 'text', text: shellResult }],
     details: { jobs: [{ id: 's1', name: 'dev server', status: 'running' }] }
   } }, ctx);
   const shells = live.frames.findLast((frame: any) => frame.session?.backgroundWork)?.session.backgroundWork.shells;
-  assert.deepEqual(shells.map(({ startedAt, ...item }: any) => item), [{ id: 's1', name: 'dev server', state: 'running' }]);
+  assert.deepEqual(shells.map(({ startedAt, ...item }: any) => item), [{ id: 's1', name: 'dev server', state: 'running', output: shellOutput }]);
   assert.ok(Number.isFinite(shells[0].startedAt));
-  assert.equal(live.frames.at(-1).payload.result.length, 3000, 'shell output is not cut to the old 1200-character preview');
+  assert.equal(live.frames.at(-1).payload.result, shellResult, 'shell output is not cut to the old 1200-character preview');
   events.tool_execution_update({ toolName: 'jar_delegate', partialResult: { details: {
     batch: 'a', runs: [{ index: 0, name: 'scout', state: 'working' }]
   } } }, ctx);
   assert.equal(live.frames.at(-1).session.backgroundWork.agents.length, 1);
-  events.message_end({ message: { role: 'custom', customType: 'pi-jar.subagent', details: { events: [{ key: 'delegate-a-0', turn: 1 }] } } }, ctx);
+  events.message_end({ message: {
+    role: 'custom', customType: 'pi-jar.subagent',
+    details: { events: [{ key: 'delegate-a-0', turn: 1 }] },
+    content: [{ type: 'text', text: 'delegate-a-0 · scout · idle\nsummary: Agent finished successfully.' }]
+  } }, ctx);
   assert.equal(live.frames.at(-1).session.backgroundWork.agents[0].state, 'idle');
+  assert.equal(live.frames.at(-1).session.backgroundWork.agents[0].output, 'Agent finished successfully.');
   events.message_end({ message: { role: 'custom', customType: 'pi-jar.shell', details: { events: [{ id: 's1', status: 'exited' }] } } }, ctx);
   assert.equal(live.frames.at(-1).session.backgroundWork.shells[0].state, 'exited');
 

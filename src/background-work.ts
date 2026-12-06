@@ -2,6 +2,7 @@ import type { BackgroundWork } from './protocol.js';
 
 const MAX_OUTPUT_LENGTH = 12_000;
 type Item = { id: string; name: string; state: string; startedAt?: number; output?: string };
+type OutputRequest = { kind: 'start' } | { kind: 'shell' | 'agent'; id: string; append: boolean };
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
@@ -9,17 +10,25 @@ const object = (value: unknown): Record<string, unknown> =>
 export class BackgroundWorkTracker {
   private shells = new Map<string, Item>();
   private agents = new Map<string, Item>();
-  private pendingOutput = new Map<string, { kind: 'shell' | 'agent'; id: string }>();
+  private pendingOutput = new Map<string, OutputRequest>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
   beginOutputRequest(callId: string, tool: string, args: unknown) {
     const action = object(args);
     const toolName = tool.split(/[._]/).slice(-2).join('_');
-    if (toolName === 'jar_shell' && action.action === 'output' && typeof action.id === 'string' && this.shells.has(action.id)) {
-      this.pendingOutput.set(callId, { kind: 'shell', id: action.id });
+    if (toolName === 'jar_shell' && action.action === 'output') {
+      const id = typeof action.id === 'string' ? action.id
+        : typeof action.jobId === 'string' ? action.jobId
+        : Array.isArray(action.ids) && action.ids.length === 1 && typeof action.ids[0] === 'string' ? action.ids[0] : undefined;
+      if (id && this.shells.has(id)) {
+        this.pendingOutput.set(callId, { kind: 'shell', id, append: action.all !== true });
+      }
     } else if (toolName === 'jar_subagent' && action.action === 'report' && typeof action.agent === 'string' && this.agents.has(action.agent)) {
-      this.pendingOutput.set(callId, { kind: 'agent', id: action.agent });
+      this.pendingOutput.set(callId, { kind: 'agent', id: action.agent, append: false });
+    } else if (toolName === 'jar_shell' && action.action === 'start') {
+      // The start reply names the job; verify its ID against the returned job snapshot.
+      this.pendingOutput.set(callId, { kind: 'start' });
     }
   }
 
@@ -27,17 +36,52 @@ export class BackgroundWorkTracker {
     const request = this.pendingOutput.get(callId);
     this.pendingOutput.delete(callId);
     if (!request || isError) return;
-    const itemMap = request.kind === 'shell' ? this.shells : this.agents;
-    const item = itemMap.get(request.id);
-    if (!item) return;
-    const text = object(result).content;
-    if (!Array.isArray(text)) return;
-    const output = text.flatMap(part => {
+    const resultValue = object(result);
+    const content = resultValue.content;
+    if (!Array.isArray(content)) return;
+    const text = content.flatMap(part => {
       const value = object(part);
-      return value.type === 'text' && typeof value.text === 'string' ? [value.text] : [];
-    }).join('\n').trim();
-    if (!output) return;
-    item.output = output.slice(-MAX_OUTPUT_LENGTH);
+      if (value.type === 'text' && typeof value.text === 'string') return [value.text];
+      return [];
+    }).join('\n');
+    if (!text.trim()) return;
+    if (request.kind === 'start') {
+      this.captureShellStart(text, object(resultValue.details));
+      return;
+    }
+    if (request.kind === 'agent') {
+      const agent = this.agents.get(request.id);
+      if (agent) agent.output = text.slice(-MAX_OUTPUT_LENGTH);
+      return;
+    }
+    const shell = this.shells.get(request.id);
+    if (!shell) return;
+    let output = text;
+    if (text.startsWith(`${request.id} · `)) output = this.afterHeader(text);
+    if (!output.trim()) return;
+    if (request.append && shell.output) {
+      const previous = shell.output.replace(/\n$/, '');
+      shell.output = `${previous}\n${output}`.slice(-MAX_OUTPUT_LENGTH);
+    } else {
+      shell.output = output.slice(-MAX_OUTPUT_LENGTH);
+    }
+  }
+
+  private afterHeader(text: string) {
+    const newline = text.indexOf('\n');
+    if (newline < 0) return '';
+    return text.slice(newline + 1);
+  }
+
+  private captureShellStart(text: string, details: Record<string, unknown>) {
+    const id = text.match(/^(?:Started )?(\S+) · /)?.[1];
+    if (!id || !Array.isArray(details.jobs)) return;
+    const job = details.jobs.map(object).find(item => item.id === id);
+    if (!job) return;
+    this.upsert(this.shells, job, 'status');
+    const shell = this.shells.get(id);
+    const output = this.readOutput(job) ?? this.afterHeader(text);
+    if (shell && output.trim()) shell.output = output.slice(-MAX_OUTPUT_LENGTH);
   }
 
   ingest(tool: string, value: unknown) {
@@ -62,6 +106,7 @@ export class BackgroundWorkTracker {
       for (const event of details.events) this.upsert(this.shells, event, 'status');
     }
     if (tool === 'pi-jar.subagent' && Array.isArray(details.events)) {
+      const summarized = new Set<string>();
       for (const raw of details.events) {
         const event = object(raw);
         if (typeof event.key !== 'string') continue;
@@ -72,7 +117,31 @@ export class BackgroundWorkTracker {
           const state = event.action === 'resume' ? 'working' : event.action === 'stop' ? 'stopped' : event.action === 'pause' ? 'paused' : undefined;
           if (state) this.update(this.agents, event.key, state);
         }
+        const agent = this.agents.get(event.key);
+        const output = this.readOutput(report) ?? (typeof event.summary === 'string' ? event.summary : undefined);
+        if (agent && output?.trim()) agent.output = output.slice(-MAX_OUTPUT_LENGTH);
+        else if (typeof event.turn === 'number') summarized.add(event.key);
       }
+      if (summarized.size) this.captureSubagentMessage(details.messageContent, summarized);
+    }
+  }
+
+  private captureSubagentMessage(value: unknown, summarized: ReadonlySet<string>) {
+    const message = typeof value === 'string' ? value
+      : Array.isArray(value) ? value.flatMap(part => {
+        const block = object(part);
+        return block.type === 'text' && typeof block.text === 'string' ? [block.text] : [];
+      }).join('\n') : '';
+    for (const block of message.split(/\n\s*\n/)) {
+      const separator = block.indexOf(' · ');
+      if (separator < 1) continue;
+      const id = block.slice(0, separator);
+      if (!summarized.has(id)) continue;
+      const agent = this.agents.get(id);
+      const output = this.afterHeader(block);
+      if (!agent || !output.startsWith('summary: ')) continue;
+      const report = output.slice('summary: '.length);
+      if (report.trim() && !report.startsWith('(no report)')) agent.output = report.slice(-MAX_OUTPUT_LENGTH);
     }
   }
 
@@ -104,7 +173,8 @@ export class BackgroundWorkTracker {
   }
 
   private readOutput(value: Record<string, unknown>): string | undefined {
-    const output = typeof value.output === 'string' ? value.output : undefined;
+    const output = typeof value.output === 'string' ? value.output
+      : typeof value.summary === 'string' ? value.summary : undefined;
     const stdout = typeof value.stdout === 'string' ? value.stdout : undefined;
     const stderr = typeof value.stderr === 'string' ? value.stderr : undefined;
     if (output !== undefined) return output;

@@ -59,6 +59,47 @@ test('successful Pi Jar output and agent report results are attached only to the
   assert.equal(tracker.snapshot().agents[0].output, 'Agent report\\nImplemented a safer parser.');
 });
 
+test('shell start captures returned output and output polling appends incremental chunks', () => {
+  const tracker = new BackgroundWorkTracker(() => startedAt);
+  tracker.beginOutputRequest('start', 'jar_shell', { action: 'start', command: 'printf ready' });
+  tracker.finishOutputRequest('start', {
+    content: [{ type: 'text', text: 's1 · server · running\nready\n' }],
+    details: { jobs: [{ id: 's2', name: 'other job', status: 'running' }, { id: 's1', name: 'server', status: 'running' }] }
+  }, false);
+  assert.equal(tracker.snapshot().shells[0].output, 'ready\n', 'start output uses the matching job in a multi-job snapshot');
+
+  tracker.beginOutputRequest('wait', 'jar_shell', { action: 'wait', ids: ['s1'] });
+  tracker.finishOutputRequest('wait', { content: [{ type: 'text', text: 'Selected jobs completed.\ns1 · server · completed · exit 0' }] }, false);
+  tracker.ingest('jar_shell', { jobs: [{ id: 's1', name: 'server', status: 'completed', exitCode: 0 }] });
+  assert.equal(tracker.snapshot().shells[0].output, 'ready\n', 'wait status text does not replace captured output');
+
+  tracker.beginOutputRequest('chunk-1', 'jar_shell', { action: 'output', id: 's1' });
+  tracker.finishOutputRequest('chunk-1', { content: [{ type: 'text', text: 's1 · server · running\nfirst' }] }, false);
+  tracker.beginOutputRequest('chunk-2', 'jar_shell', { action: 'output', id: 's1' });
+  tracker.finishOutputRequest('chunk-2', { content: [{ type: 'text', text: 'second\n' }] }, false);
+  assert.equal(tracker.snapshot().shells[0].output, 'ready\nfirst\nsecond\n');
+  tracker.beginOutputRequest('empty', 'jar_shell', { action: 'output', id: 's1' });
+  tracker.finishOutputRequest('empty', { content: [{ type: 'text', text: 's1 · server · running · no new output; all: true repeats the last lines' }] }, false);
+  assert.equal(tracker.snapshot().shells[0].output, 'ready\nfirst\nsecond\n');
+
+  tracker.beginOutputRequest('all', 'jar_shell', { action: 'output', id: 's1', all: true });
+  tracker.finishOutputRequest('all', { content: [{ type: 'text', text: 'complete\n' }] }, false);
+  assert.equal(tracker.snapshot().shells[0].output, 'complete\n', 'full output replaces accumulated incremental chunks');
+});
+
+test('subagent completion summaries map from the custom message by tracked agent key', () => {
+  const tracker = new BackgroundWorkTracker(() => startedAt);
+  tracker.ingest('jar_delegate', { runs: [{ key: 'agent-1', name: 'reviewer', state: 'working' }] });
+  tracker.ingest('pi-jar.subagent', {
+    events: [{ key: 'agent-1', turn: 1 }],
+    messageContent: 'agent-1 · reviewer · idle\nsummary: Review passed.\nchanged: ui/src/lib/diff.ts\n\nfooter: 1 agent completed'
+  });
+  assert.deepEqual(tracker.snapshot().agents[0], {
+    id: 'agent-1', name: 'reviewer', state: 'idle', startedAt,
+    output: 'Review passed.\nchanged: ui/src/lib/diff.ts'
+  });
+});
+
 test('subagents are merged across batches and settle, resume, pause and stop independently', () => {
   const tracker = new BackgroundWorkTracker(() => startedAt);
   tracker.ingest('jar_delegate', { batch: 'a', runs: [{ index: 0, name: 'scout', state: 'working' }] });

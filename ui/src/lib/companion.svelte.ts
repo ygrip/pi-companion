@@ -55,6 +55,7 @@ class Companion {
   diffs = $state.raw<Record<string, Diff>>({});
   private quotaResults = $state.raw<Record<string, QuotaRefreshResult[]>>({});
   private diffRequests = new Map<string, string>();
+  private diffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sessionRefresh?: Promise<void>;
   private sessionBuffer?: SessionDelta[];
   private pendingCommands = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; resolve: (outcome: CommandOutcome) => void }>();
@@ -71,6 +72,7 @@ class Companion {
       this.sessionBuffer = undefined;
       this.sessionRefresh = undefined;
       this.finishPendingCommands();
+      for (const sessionId of this.diffTimers.keys()) this.failPendingDiff(sessionId, 'Connection lost. Refresh changes to try again.');
       this.connection = state;
       if (state === 'disconnected' || state === 'revoked') {
         clearTimeout(this.retryTimer);
@@ -287,6 +289,8 @@ class Companion {
   }
 
   private dropSession(sessionId: string) {
+    this.clearDiffTimer(sessionId);
+    this.diffRequests.delete(sessionId);
     this.sessions = this.sessions.filter((session) => session.id !== sessionId);
     const { [sessionId]: _activity, ...activity } = this.activity;
     const { [sessionId]: _files, ...files } = this.files;
@@ -476,6 +480,7 @@ class Companion {
     if (inner.type === 'git.diff') {
       const expected = this.diffRequests.get(sessionId);
       if (expected && inner.requestId && inner.requestId !== expected) return;
+      this.clearDiffTimer(sessionId);
       const error = typeof inner.error === 'string' ? inner.error : undefined;
       const previous = this.diffs[sessionId];
       this.diffs = { ...this.diffs, [sessionId]: { staged: Boolean(inner.staged), text: inner.diff ?? '', at: Date.now(), error,
@@ -505,12 +510,27 @@ class Companion {
 
   requestDiff(sessionId: string, staged: boolean, worktree?: string, scope: "session" | "worktree" = "session"): boolean {
     const requestId = newRequestId();
+    if (!this.send(sessionId, { type: 'git_diff', staged, worktree, requestId, scope })) return false;
     this.diffRequests.set(sessionId, requestId);
-    if (!this.send(sessionId, { type: 'git_diff', staged, worktree, requestId, scope })) { this.diffRequests.delete(sessionId); return false; }
     const previous = this.diffs[sessionId];
     this.diffs = { ...this.diffs, [sessionId]: { staged, text: '', at: Date.now(), worktree: worktree ?? previous?.worktree,
       branch: previous?.worktree === worktree ? previous?.branch : undefined, worktrees: previous?.worktrees, loading: true } };
+    this.clearDiffTimer(sessionId);
+    this.diffTimers.set(sessionId, setTimeout(() => {
+      this.failPendingDiff(sessionId, 'Pi did not return a Git diff. Refresh changes to try again.');
+    }, 15_000));
     return true;
+  }
+
+  private clearDiffTimer(sessionId: string) {
+    clearTimeout(this.diffTimers.get(sessionId));
+    this.diffTimers.delete(sessionId);
+  }
+
+  private failPendingDiff(sessionId: string, error: string) {
+    this.clearDiffTimer(sessionId);
+    const pending = this.diffs[sessionId];
+    if (pending?.loading) this.diffs = { ...this.diffs, [sessionId]: { ...pending, loading: false, error } };
   }
 
   send(sessionId: string, command: Record<string, unknown>) {

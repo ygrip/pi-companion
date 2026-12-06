@@ -122,12 +122,74 @@ export function splitChangedFiles(text: string, inventory?: { path: string; untr
   return files;
 }
 
+export type NumberedDiffLine = { text: string; oldLine: number | null; newLine: number | null; lineClass: DiffLineClass };
+
+/** Assign old/new source line numbers to patch lines; metadata stays unnumbered. */
+export function numberDiffLines(file: ChangedFile): NumberedDiffLine[] {
+  let oldLine: number | null = null;
+  let newLine: number | null = null;
+  return file.lines.map((text, index) => {
+    const lineClass = file.lineClasses[index];
+    if (lineClass === 'hunk') {
+      // Combined hunks have multiple parents and cannot use a two-column gutter.
+      const match = text.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      oldLine = null;
+      newLine = null;
+      if (match) {
+        oldLine = Number(match[1]);
+        newLine = Number(match[2]);
+      }
+      return { text, oldLine: null, newLine: null, lineClass };
+    }
+    const numbered: NumberedDiffLine = { text, oldLine: null, newLine: null, lineClass };
+    if (oldLine === null || newLine === null || !/^[ +\-]/.test(text)) return numbered;
+    if (lineClass !== 'add') {
+      numbered.oldLine = oldLine;
+      oldLine++;
+    }
+    if (lineClass !== 'del') {
+      numbered.newLine = newLine;
+      newLine++;
+    }
+    return numbered;
+  });
+}
+
 export function diffLineClass(line: string): DiffLineClass {
   if (/^diff --(?:git|cc|combined) /.test(line)) return 'file-header';
   if (line.startsWith('@@')) return 'hunk';
   if (line.startsWith('+') && !line.startsWith('+++ ')) return 'add';
   if (line.startsWith('-') && !line.startsWith('--- ')) return 'del';
   return '';
+}
+
+function snippetLines(text: string | undefined): string[] {
+  if (!text) return [];
+  return text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+}
+
+/** The chat records replacement text, not the original file or its line offsets. */
+export function replacementDiff(before: string | undefined, after: string | undefined) {
+  const oldLines = snippetLines(before);
+  const newLines = snippetLines(after);
+  let start = 0;
+  while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) start++;
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  if (start === oldEnd && start === newEnd) {
+    if ((before ?? '') !== (after ?? '')) return [{ kind: 'context', marker: ' ', text: 'Blank lines or line endings changed.' }];
+    return [];
+  }
+  return [
+    ...oldLines.slice(Math.max(0, start - 3), start).map(text => ({ kind: 'context', marker: ' ', text })),
+    ...oldLines.slice(start, oldEnd).map(text => ({ kind: 'del', marker: '-', text })),
+    ...newLines.slice(start, newEnd).map(text => ({ kind: 'add', marker: '+', text })),
+    ...newLines.slice(newEnd, newEnd + 3).map(text => ({ kind: 'context', marker: ' ', text })),
+  ];
 }
 
 export function filterChangedFiles(files: ChangedFile[], query: string): ChangedFile[] {

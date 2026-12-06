@@ -236,5 +236,5 @@ test('Settings usage tabs expose linked panels, keyboard support and a labeled s
   assert.match(settings, /clearInterval\(timer\)/);
   const detail = readFileSync(new URL('../ui/src/routes/sessions/[id]/+page.svelte', import.meta.url), 'utf8');
   assert.match(detail, /Context\{ended/);
-  assert.match(detail, /Estimated cost: \{estimatedCost\(session.telemetry\?\.cost\)\}/);
+  assert.match(detail, /<dt>Estimated cost<\/dt><dd[^>]*>\{estimatedCost\(session.telemetry\?\.cost\)\}/);
 });
