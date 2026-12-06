@@ -109,7 +109,7 @@
 <svelte:head><title>Settings · Pi Companion</title></svelte:head>
 
 <div class="page narrow automation-workspace">
-  <PageHero icon={clayIcon} eyebrow="MAKE YOURSELF AT HOME" title="Settings" subtitle="Your look, your alerts, your rhythm. Make Companion feel like you." />
+  <PageHero icon={clayIcon} eyebrow="PREFERENCES & CONFIGURATION" title="Settings" subtitle="Personalize this browser and configure the Companion daemon." />
 
   <div class="settings-tabs" role="tablist" aria-label="Settings sections">
     <button id="settings-general-tab" type="button" role="tab" aria-selected={tab === 'general'} aria-controls="settings-general-panel" tabindex={tab === 'general' ? 0 : -1} onclick={() => { tab = 'general'; }} onkeydown={tabKey}>General</button>
@@ -224,11 +224,11 @@
 
   <div class="settings-panel" id="settings-usage-panel" role="tabpanel" aria-labelledby="settings-usage-tab" tabindex="0" hidden={tab !== 'usage'}>
     <section class="card tile usage-section" aria-labelledby="provider-usage-heading">
-      <div class="section-copy">
+      <div class="section-copy usage-intro">
         <h2 id="provider-usage-heading">Saved usage snapshots</h2>
-        <p class="muted">Weekly and 5-hour percentages show how much of your provider account allowance was used when last checked—not usage from a single session.</p>
-        <p class="subtle">Snapshots are saved on your computer. Closing or archiving a session does not erase them. Account limits refresh about every 5 minutes while a shared Pi session is running.</p>
-        <p class="subtle">“Not reported” means the provider supplied no window, not 0% used. Weekly tokens and estimated cost accumulate observed usage across retained sessions, from Monday 00:00 UTC. The first saved report includes that session’s known totals; later reports add only new usage. These estimates are not your bill.</p>
+        <p class="muted">Provider account limits, observed token usage, and estimated cost across retained sessions.</p>
+        <p class="subtle">Weekly and 5-hour percentages show how much of your provider allowance was used at the last check—not usage from one session. Snapshots are saved on this computer and remain after sessions are closed or archived.</p>
+        <p class="subtle">“Not reported” means the provider supplied no window, not 0% used. Weekly tokens and estimated cost accumulate observed usage across retained sessions, from Monday 00:00 UTC. The first saved report includes that session’s known totals; later reports add only new usage. Closing or archiving a session does not erase them. These estimates are not your bill.</p>
       </div>
       <QuotaRefresh />
       {#if companion.connection !== 'online'}
@@ -301,10 +301,21 @@
 
   .settings-panel[hidden] { display: none; }
   .settings-tabs { display: flex; gap: 8px; padding: 6px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: var(--clay-soft); }
+  .settings-panel { min-width: 0; }
+  .settings-panel.stack { gap: 16px; }
+  .settings-tabs { width: fit-content; min-width: min(100%, 320px); }
+  .settings-tabs button { flex: 1; }
   .settings-tabs button { min-height: 44px; padding: 10px 20px; border: 1px solid transparent; border-radius: 12px; background: transparent; color: var(--text-2); font: inherit; font-weight: 600; cursor: pointer; }
   .settings-tabs button[aria-selected='true'] { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); box-shadow: var(--clay-soft); }
   .settings-tabs button:focus-visible, .usage-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .usage-section { display: grid; gap: 20px; padding: 24px; min-width: 0; }
+  .usage-intro { max-width: 760px; gap: 8px; }
+  .usage-intro h2 { margin-bottom: 2px; }
+  .usage-intro .muted { font-size: .96rem; }
+  .usage-intro .subtle { line-height: 1.55; }
+  .usage-table td:nth-child(2), .usage-table td:nth-child(3),
+  .usage-table td:nth-child(4), .usage-table td:nth-child(5) { font-variant-numeric: tabular-nums; }
+  .usage-table tbody tr:hover { background: var(--surface-2); }
   .usage-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
   .usage-cards { display: none; }
   .usage-table { width: 100%; min-width: 850px; border-collapse: collapse; text-align: left; font-size: 0.88rem; }
@@ -394,6 +405,7 @@
   }
 
   .theme-option {
+    min-height: 44px;
     display: grid;
     justify-items: start;
     gap: 2px;
@@ -489,6 +501,7 @@
 
   @media (max-width: 760px) {
     .usage-section { padding: 18px; }
+    .settings-tabs { width: 100%; }
     .settings-tabs button { flex: 1; }
     .section {
       grid-template-columns: minmax(0, 1fr);

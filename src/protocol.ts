@@ -58,7 +58,7 @@ export type SessionTelemetry = {
 
 export type TerminalPopup = { id: string; lines: string[]; width: number };
 
-export type BackgroundWorkItem = { id: string; name: string; state?: string; startedAt?: number };
+export type BackgroundWorkItem = { id: string; name: string; state?: string; startedAt?: number; output?: string };
 export type BackgroundWork = { shells: BackgroundWorkItem[]; agents: BackgroundWorkItem[] };
 
 export type SessionTask = { id: string; title: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string; details?: string; parentId?: string };
@@ -74,6 +74,8 @@ export type SessionSnapshot = {
   shortTitle: string;
   status: "active" | "idle" | "stopped";
   mainModel?: string | null;
+  mainModelProvider?: string | null;
+  availableModels?: { id: string; provider: string; name: string }[];
   effort?: string | null;
   telemetry?: SessionTelemetry;
   remoteEnabled: boolean;
@@ -94,6 +96,7 @@ export type BrowserCommand =
   | { type: "steer"; text: string }
   | { type: "abort" }
   | { type: "compact"; instructions?: string }
+  | { type: "model_select"; modelId: string }
   | { type: "quota_refresh"; requestId: string }
   | { type: "plan"; text?: string }
   | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string; scope?: "session" | "worktree" }

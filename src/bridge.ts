@@ -145,18 +145,22 @@ export class CompanionBridge implements AskChannel {
     if (!ctx || this.closed) return;
     const cwd = ctx.cwd || ctx.sessionManager?.getCwd?.() || process.cwd();
     const name = this.pi.getSessionName() ?? null;
-    if ((this.snapshot.mainModel ?? null) !== (ctx.model?.id ?? null)) this.telemetry.invalidateContext();
+    if ((this.snapshot.mainModel ?? null) !== (ctx.model?.id ?? null)
+      || (this.snapshot.mainModelProvider ?? null) !== (ctx.model?.provider ?? null)) this.telemetry.invalidateContext();
     const next = {
       name, cwd,
       shortTitle: this.contextTitle(name, cwd),
       mainModel: ctx.model?.id ?? null,
+      mainModelProvider: ctx.model?.provider ?? null,
+      availableModels: this.availableModels(ctx),
       effort: ctx.thinkingLevel ?? this.pi.getThinkingLevel?.() ?? null,
       telemetry: this.telemetry.snapshot(ctx),
       tasks: this.projectedTasks(ctx),
       // Expose only executable slash commands, not local source paths or credentials.
       commands: [
         ...nativeCommands.filter(command => command.name === "compact" ? typeof ctx.compact === "function"
-          : command.name === "name" ? typeof this.pi.setSessionName === "function" : true),
+          : command.name === "name" ? typeof this.pi.setSessionName === "function"
+          : command.name === "model" ? typeof this.pi.setModel === "function" && typeof ctx.modelRegistry?.getAvailable === "function" : true),
         ...(this.pi.getCommands?.() ?? []).filter(command => !nativeCommands.some(native => command.name === native.name)).slice(0, 500).map(command => ({
           name: command.name, description: command.description?.slice(0, 500), source: command.source
         }))
@@ -184,8 +188,21 @@ export class CompanionBridge implements AskChannel {
     }
   }
 
+  beginBackgroundOutputRequest(callId: string, tool: string, args: unknown) {
+    this.backgroundWork.beginOutputRequest(callId, tool, args);
+  }
+
+  finishBackgroundOutputRequest(callId: string, result: unknown, isError: boolean) {
+    this.backgroundWork.finishOutputRequest(callId, result, isError);
+    this.publishBackgroundWork();
+  }
+
   ingestBackgroundWork(tool: string, details: unknown) {
     this.backgroundWork.ingest(tool, details);
+    this.publishBackgroundWork();
+  }
+
+  private publishBackgroundWork() {
     const backgroundWork = this.backgroundWork.snapshot();
     if (JSON.stringify(this.snapshot.backgroundWork) === JSON.stringify(backgroundWork)) return;
     this.snapshot.backgroundWork = backgroundWork;
@@ -448,6 +465,9 @@ export class CompanionBridge implements AskChannel {
       case "compact":
         this.compact(command.instructions ?? "", message.requestId);
         break;
+      case "model_select":
+        await this.selectModel(command.modelId, message.requestId);
+        break;
       case "quota_refresh": {
         if (typeof command.requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(command.requestId) || !this.ctx) break;
         const epoch = this.shareEpoch;
@@ -500,6 +520,12 @@ export class CompanionBridge implements AskChannel {
     const slash = splitSlash(text);
     if (slash) {
       if (slash.name === "compact") { this.compact(slash.args, requestId); return; }
+      if (slash.name === "model") {
+        if (slash.args) { await this.selectModel(slash.args, requestId); return; }
+        this.emit("model.select", { models: this.ctx ? this.availableModels(this.ctx) : [] });
+        this.receipt(requestId, "accepted", "Choose a model in Companion.");
+        return;
+      }
       if (slash.name === "name") {
         if (!slash.args || slash.args.length > 120 || /[\x00-\x1f\x7f]/.test(slash.args) || typeof this.pi.setSessionName !== "function") {
           this.receipt(requestId, "rejected", "Enter /name followed by a session name (up to 120 characters).");
@@ -537,6 +563,50 @@ export class CompanionBridge implements AskChannel {
     } catch {
       if (this.pendingSubmission?.requestId === requestId) this.clearSubmission();
       this.receipt(requestId, "rejected", "Pi could not accept this message.");
+    }
+  }
+
+  private availableModels(ctx: ExtensionContext) {
+    try {
+      return (ctx.modelRegistry?.getAvailable?.() ?? []).slice(0, 500).map(model => ({
+        id: model.id, provider: model.provider, name: model.name
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async selectModel(modelId: string, requestId?: string) {
+    const ctx = this.ctx;
+    if (!ctx || typeof modelId !== 'string' || !modelId || modelId.length > 300 || typeof this.pi.setModel !== "function") {
+      this.receipt(requestId, "rejected", "Select an available model for this Pi session.");
+      return;
+    }
+    if (!ctx.isIdle() || ctx.hasPendingMessages?.() || this.compacting) {
+      this.receipt(requestId, "rejected", "Wait until Pi is idle and has no queued messages to change models.");
+      return;
+    }
+    try {
+      const available = ctx.modelRegistry.getAvailable();
+      const qualified = available.find(candidate => `${candidate.provider}/${candidate.id}` === modelId);
+      const matchingIds = available.filter(candidate => candidate.id === modelId);
+      let model = qualified;
+      if (!model && matchingIds.length === 1) model = matchingIds[0];
+      if (!model) {
+        let message = "That model is not available in this Pi session.";
+        if (matchingIds.length > 1) message = "That model ID is ambiguous. Select it from the picker or use provider/model.";
+        this.receipt(requestId, "rejected", message);
+        return;
+      }
+      const changed = await this.pi.setModel(model);
+      if (!changed) {
+        this.receipt(requestId, "rejected", "Pi could not select this model. Check provider authentication.");
+        return;
+      }
+      this.refreshMetadata();
+      this.receipt(requestId, "accepted", `Model changed to ${model.name}.`);
+    } catch {
+      this.receipt(requestId, "rejected", "Pi could not select this model. Check provider authentication.");
     }
   }
 

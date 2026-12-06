@@ -23,6 +23,42 @@ test('background shells use complete job snapshots and completion notifications'
   assert.deepEqual(tracker.snapshot().shells.find(item => item.id === 's1'), { id: 's1', name: 'server', state: 'failed', startedAt });
 });
 
+test('background output is limited to explicit text fields and bounded before transport', () => {
+  const tracker = new BackgroundWorkTracker(() => startedAt);
+  tracker.ingest('jar_shell', { jobs: [{ id: 's1', name: 'server', status: 'running', stdout: 'listening', stderr: 'warning' }] });
+  assert.equal(tracker.snapshot().shells[0].output, 'stdout:\nlistening\nstderr:\nwarning');
+  tracker.ingest('pi-jar.shell', { events: [{ id: 's1', status: 'running', output: 'latest output' }] });
+  assert.equal(tracker.snapshot().shells[0].output, 'latest output');
+  tracker.ingest('jar_delegate', { runs: [{ key: 'a1', state: 'working', output: 'agent summary' }] });
+  assert.equal(tracker.snapshot().agents[0].output, 'agent summary');
+  tracker.ingest('pi-jar.subagent', { events: [{ key: 'a1', report: { state: 'working', output: 'updated summary' } }] });
+  assert.equal(tracker.snapshot().agents[0].output, 'updated summary');
+  tracker.ingest('jar_shell', { jobs: [{ id: 's1', status: 'running', output: 'x'.repeat(20_000) }] });
+  assert.equal(tracker.snapshot().shells[0].output?.length, 12_000);
+  tracker.ingest('jar_shell', { jobs: [{ id: 's2', status: 'running', command: 'sensitive command' }] });
+  assert.equal(tracker.snapshot().shells.find(item => item.id === 's2')?.output, undefined);
+});
+
+test('successful Pi Jar output and agent report results are attached only to their requested known task', () => {
+  const tracker = new BackgroundWorkTracker(() => startedAt);
+  tracker.ingest('jar_shell', { jobs: [{ id: 's1', name: 'server', status: 'running' }] });
+  tracker.ingest('jar_delegate', { runs: [{ key: 'a1', name: 'reviewer', state: 'working' }] });
+  tracker.beginOutputRequest('c1', 'jar_shell', { action: 'output', id: 's1' });
+  tracker.finishOutputRequest('c1', { content: [{ type: 'text', text: 'server · running\\nstdout:\\nlistening on localhost' }] }, false);
+  assert.equal(tracker.snapshot().shells[0].output, 'server · running\\nstdout:\\nlistening on localhost');
+  tracker.beginOutputRequest('c2', 'jar_subagent', { action: 'report', agent: 'a1' });
+  tracker.finishOutputRequest('c2', { content: [{ type: 'text', text: 'Agent report\\nImplemented a safer parser.' }] }, false);
+  assert.equal(tracker.snapshot().agents[0].output, 'Agent report\\nImplemented a safer parser.');
+  tracker.beginOutputRequest('c3', 'jar_shell', { action: 'output', id: 'unknown' });
+  tracker.finishOutputRequest('c3', { content: [{ type: 'text', text: 'must not attach' }] }, false);
+  tracker.beginOutputRequest('c4', 'jar_subagent', { action: 'report', agent: 'a1' });
+  tracker.finishOutputRequest('c4', { content: [{ type: 'text', text: 'failed result' }] }, true);
+  tracker.beginOutputRequest('c5', 'jar_shell', { action: 'output', id: 's1' });
+  tracker.finishOutputRequest('c5', { content: [{ type: 'text', text: 'x'.repeat(20_000) }] }, false);
+  assert.equal(tracker.snapshot().shells[0].output?.length, 12_000);
+  assert.equal(tracker.snapshot().agents[0].output, 'Agent report\\nImplemented a safer parser.');
+});
+
 test('subagents are merged across batches and settle, resume, pause and stop independently', () => {
   const tracker = new BackgroundWorkTracker(() => startedAt);
   tracker.ingest('jar_delegate', { batch: 'a', runs: [{ index: 0, name: 'scout', state: 'working' }] });

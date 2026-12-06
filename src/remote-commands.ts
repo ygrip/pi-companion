@@ -2,6 +2,7 @@
  * are intentionally not forwarded as model prompts. */
 export const nativeCommands = [
   { name: "compact", description: "Compact this session’s context", source: "native" },
+  { name: "model", description: "Choose the model for this session", source: "native" },
   { name: "name", description: "Rename this session", source: "native" },
   { name: "session", description: "Show the current session’s model and context", source: "native" }
 ] as const;

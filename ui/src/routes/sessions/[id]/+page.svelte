@@ -18,6 +18,7 @@
   import { prettify, renderMarkdown } from '#lib/markdown.ts';
   import { errorMessage, toasts } from '#lib/toast.svelte.ts';
   import type { ActivityEntry } from '#lib/activity.ts';
+  import { fileReplacements, groupActivity, isFileChange } from '#lib/session-activity.ts';
   import { isShellTool, shellLabel } from '#lib/shell-activity.ts';
   import type { TempFile } from '#lib/types.ts';
   import { attachmentPrompt, canPreviewAttachment, validateAttachment } from '#lib/attachments.ts';
@@ -32,7 +33,7 @@
 
   type ToolSummary =
     | { kind: 'command'; command: string }
-    | { kind: 'file'; path: string; range: string; oldText: string; newText: string }
+    | { kind: 'file'; path: string; range: string; replacements: ReturnType<typeof fileReplacements> }
     | { kind: 'search'; pattern: string; path: string }
     | { kind: 'questions'; questions: string[] }
     | { kind: 'values'; values: { key: string; value: string }[] };
@@ -84,8 +85,7 @@
         kind: 'file',
         path: textValue(first('path', 'file_path', 'filePath') ?? 'unknown path'),
         range,
-        oldText: textValue(first('oldText', 'old_text', 'old_string', 'old')),
-        newText: textValue(first('newText', 'new_text', 'new_string', 'new'))
+        replacements: fileReplacements(input)
       };
     }
     if (/^(grep|find|ls|glob)$/.test(tool)) {
@@ -122,12 +122,6 @@
     return `Thought for ${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   }
 
-  /** Latest readable line of a streaming thought, stripped of markdown syntax. */
-  function lastThoughtLine(text: string) {
-    const line = text.split('\n').map(part => part.trim()).filter(Boolean).at(-1) ?? '';
-    return line.replace(/^[#>*\-\d.)\s]+/, '').replace(/[*_`]+/g, '').slice(-160);
-  }
-
   type Tab = 'activity' | 'files' | 'changes';
 
   const id = $derived(page.params.id ?? '');
@@ -150,6 +144,23 @@
   const taskLabels = { pending: 'Pending', in_progress: 'In progress', completed: 'Done' } as const;
   const readOnly = $derived(Boolean(session?.readOnly || session?.automationId));
   const feed = $derived(companion.activity[id] ?? []);
+  const activityGroups = $derived(groupActivity(feed));
+  let changeDialog = $state<HTMLDialogElement | null>(null);
+  let changeEntry = $state<ActivityEntry | null>(null);
+  const changeParts = $derived(changeEntry ? toolParts(changeEntry) : null);
+  const changeSummary = $derived(changeEntry && changeParts ? toolSummary(changeEntry, changeParts.args) : null);
+  async function openFileChange(entry: ActivityEntry) {
+    const targetSession = id;
+    changeEntry = entry;
+    await tick();
+    if (id === targetSession && !changeDialog?.open) changeDialog?.showModal();
+  }
+  function fileAction(entry: ActivityEntry) {
+    const write = entry.title.toLowerCase() === 'write';
+    if (entry.status === 'error') return write ? 'Write failed' : 'Edit failed';
+    if (entry.status === 'running') return write ? 'Writing file' : 'Editing file';
+    return write ? 'Wrote file' : 'Edited file';
+  }
   /** Uploads use HTTP, not the live socket; only a deliberate disconnect/revocation blocks them. */
   const uploadBlocked = $derived(companion.connection === 'disconnected' || companion.connection === 'revoked');
   const asks = $derived(companion.asks[id] ?? []);
@@ -177,6 +188,7 @@
   const chosenCommand = $derived((session?.commands ?? []).find(command => '/' + command.name === slashToken(prompt)?.token));
   const activeSlashIndex = $derived(Math.min(slashIndex, Math.max(0, slashMatches.length - 1)));
   function chooseSlash(name: string) {
+    if (name === 'model') { showModelPicker(true); return; }
     prompt = '/' + name + ' ';
     slashDismissed = false;
     void tick().then(() => { promptEl?.focus(); autosize(); });
@@ -189,6 +201,46 @@
   let reviewWorktree = $state<string | undefined>();
   let submitting = $state(false);
   let compactRequest = $state(false);
+  let modelDialog = $state<HTMLDialogElement | null>(null);
+  let modelFilter = $state('');
+  let changingModel = $state(false);
+  const modelSupported = $derived(session?.commands?.some(command => command.name === 'model' && command.source === 'native'));
+  const canChangeModel = $derived(modelSupported && !readOnly && !ended && !reconnecting && !session?.compacting && !changingModel && session?.status === 'idle' && companion.connection === 'online');
+  const shownModels = $derived((session?.availableModels ?? []).filter(model => `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(modelFilter.trim().toLowerCase())));
+  function showModelPicker(fromComposer = false) {
+    if (!modelSupported) return;
+    menuEl?.removeAttribute('open');
+    modelFilter = '';
+    modelDialog?.showModal();
+    modelDialog?.querySelector('input')?.focus();
+    if (fromComposer) {
+      prompt = '';
+      void tick().then(autosize);
+    }
+  }
+  async function changeModel(modelId: string, fromComposer = false) {
+    if (!canChangeModel) {
+      toasts.show('Pi must be connected and idle to change models.', 'error');
+      return;
+    }
+    const target = id;
+    const sentPrompt = prompt;
+    changingModel = true;
+    try {
+      const result = await companion.submitCommand(target, { type: 'model_select', modelId });
+      if (id !== target || disposed) return;
+      if (result.status !== 'accepted') {
+        toasts.show(result.message ?? 'Could not confirm the model change.', 'error');
+        return;
+      }
+      modelDialog?.close();
+      if (fromComposer && prompt === sentPrompt) {
+        prompt = '';
+        void tick().then(autosize);
+      }
+      toasts.show(result.message ?? 'Model changed.', 'success');
+    } finally { if (target === id) changingModel = false; }
+  }
   const canCompact = $derived(!readOnly && !ended && !reconnecting && !compactRequest && !session?.compacting
     && session?.status === 'idle' && companion.connection === 'online'
     && session.commands?.some(command => command.name === 'compact' && command.source === 'native'));
@@ -215,6 +267,7 @@
   let infoOpen = $state(false);
   let askOpen = $state(false);
   let backgroundDialog = $state<HTMLDialogElement | null>(null);
+  let backgroundDetailDialog = $state<HTMLDialogElement | null>(null);
   let backgroundOpen = $state(false);
   let backgroundNow = $state(Date.now());
   let backgroundTab = $state<'active' | 'stopped'>('active');
@@ -233,6 +286,17 @@
     menuEl?.removeAttribute('open');
     backgroundOpen = true;
     backgroundDialog?.showModal();
+  }
+  async function openBackgroundDetail(item: NonNullable<typeof selectedBackgroundItem>) {
+    selectedBackgroundKey = { kind: item.kind, id: item.id };
+    await tick();
+    if (backgroundDialog?.open && selectedBackgroundItem && !backgroundDetailDialog?.open) backgroundDetailDialog?.showModal();
+  }
+  function closeBackground() {
+    backgroundDetailDialog?.close();
+    backgroundOpen = false;
+    selectedBackgroundKey = null;
+    focusSessionMenu();
   }
   function openTasks() {
     menuEl?.removeAttribute('open');
@@ -304,7 +368,11 @@
     selectedDiffPath = '';
     submitting = false;
     compactRequest = false;
+    changingModel = false;
+    modelDialog?.close();
+    backgroundDetailDialog?.close();
     backgroundDialog?.close();
+    changeDialog?.close();
     taskDialog?.close();
     infoOpen = false;
     follow = true;
@@ -406,6 +474,13 @@
   });
 
   async function submit() {
+    const slash = slashToken(prompt);
+    if (mode === 'auto' && slash?.token.toLowerCase() === '/model' && modelSupported && !readOnly && !ended) {
+      const modelId = slash.rest.trim();
+      if (modelId) await changeModel(modelId, true);
+      else showModelPicker(true);
+      return;
+    }
     const uploaded = attachments.flatMap(attachment => attachment.status === 'ready' && attachment.uploaded ? [attachment.uploaded] : []);
     const text = attachmentPrompt(prompt, uploaded);
     if (submitting || readOnly || ended || reconnecting || session?.compacting || uploading || invalidAttachments || (mode === 'auto' && !text)) return;
@@ -545,6 +620,15 @@
 <svelte:window onkeydown={menuKey} onpointerdown={closeMenuOutside} />
 <svelte:head><title>{session ? sessionTitle(session) : 'Session'} · Pi Companion</title></svelte:head>
 
+{#snippet fileContent(replacements: ReturnType<typeof fileReplacements>, written: boolean)}
+  {#each replacements as replacement, index (index)}
+    <div class="edit-pair">
+      {#if replacement.before !== undefined}<div><b>Before</b><pre class="old-snippet">{replacement.before || '(empty)'}</pre></div>{/if}
+      {#if replacement.after !== undefined}<div><b>{written ? 'Written content' : 'After'}</b><pre class="new-snippet">{replacement.after || '(empty)'}</pre></div>{/if}
+    </div>
+  {/each}
+{/snippet}
+
 {#if !session}
   <div class="page">
     <div class="card empty">
@@ -566,7 +650,7 @@
       <h1 class="title">
         <button aria-expanded={infoOpen} aria-controls="session-info" aria-label="Session information: {sessionTitle(session)}. Status: {statusLabel[session.status]}" title="Show session information" onclick={() => (infoOpen = !infoOpen)}>
           <span class="dot {session.status} session-dot" aria-hidden="true"></span>
-          <span>{sessionTitle(session)}</span>
+          <span class="title-copy"><strong>{sessionTitle(session)}</strong><small>{statusLabel[session.status]} · {prettyPath(session.cwd)}</small></span>
           <Icon name="chevron" size={16} class="caret" />
         </button>
       </h1>
@@ -582,10 +666,13 @@
             <button type="button" class="btn btn-ghost" onclick={() => selectTab('files')}><Icon name="folder" size={16} />Shared files{#if files.length}<span class="badge count quiet">{files.length}</span>{/if}</button>
             <button type="button" class="btn btn-ghost" onclick={() => selectTab('changes')}><Icon name="diff" size={16} />Review changes{#if diffStats.files}<span class="badge count quiet">{diffStats.files}</span>{/if}</button>
             {#if session.commands?.some(command => command.name === 'compact' && command.source === 'native')}
-              <button type="button" class="btn btn-ghost" disabled={!canCompact} onclick={compactSession} title={canCompact ? 'Summarize earlier context without deleting session history' : 'Available when Pi is connected and idle'}><Icon name="activity" size={16} />{session.compacting ? 'Compacting session…' : 'Compact session'}</button>
+              <button type="button" class="btn btn-ghost" disabled={!canCompact} onclick={compactSession} title={canCompact ? 'Summarize earlier context without deleting session history' : 'Available when Pi is connected and idle'}><Icon name="compact" size={16} />{session.compacting ? 'Compacting session…' : 'Compact session'}</button>
             {/if}
           {/if}
-          <button type="button" class="btn btn-ghost" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={16} />Background work<span class="badge count quiet">{activeBackgroundItems.length}</span></button>
+          {#if modelSupported && !readOnly && !ended}
+            <button type="button" class="btn btn-ghost" onclick={() => showModelPicker()} aria-haspopup="dialog"><Icon name="lightning" size={16} />Change model</button>
+          {/if}
+          <button type="button" class="btn btn-ghost background-menu-action" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={16} /><span>Background work</span><span class="badge count quiet">{activeBackgroundItems.length} active</span></button>
           <button type="button" class="btn btn-ghost" onclick={openTasks} aria-haspopup="dialog"><Icon name="plan" size={16} />Tasks<span class="badge count quiet">{completedTasks}/{taskLeaves.length}</span></button>
           <ArchiveSession {session} redirect />
           {#if !ended}<p>Only ended sessions can be archived.</p>{/if}
@@ -612,34 +699,98 @@
       <span class="chip"><span>Started {relativeTime(session.connectedAt)}</span></span>
     </div>
 
-    <dialog class="background-popup" bind:this={backgroundDialog} aria-labelledby="background-title" onclose={() => { backgroundOpen = false; selectedBackgroundKey = null; focusSessionMenu(); }}>
-      <header><div><h2 id="background-title">Background work</h2><p>{companion.connection === 'online' ? 'Latest reported activity in this session.' : 'Last reported activity. Reconnect for updates.'}</p></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Close background work" onclick={() => backgroundDialog?.close()}><Icon name="close" /></button></header>
-      <nav class="background-tabs" aria-label="Background work status">
-        <button type="button" class:active={backgroundTab === 'active'} aria-pressed={backgroundTab === 'active'} onclick={() => backgroundTab = 'active'}>Active <span>{activeBackgroundItems.length}</span></button>
-        <button type="button" class:active={backgroundTab === 'stopped'} aria-pressed={backgroundTab === 'stopped'} onclick={() => backgroundTab = 'stopped'}>Stopped <span>{stoppedBackgroundItems.length}</span></button>
-      </nav>
-      {#if shownBackgroundItems.length}<ul>{#each shownBackgroundItems as item (item.kind + item.id)}<li><button type="button" class="background-item" onclick={() => selectedBackgroundKey = { kind: item.kind, id: item.id }} aria-label="View {item.kind.toLowerCase()} details: {item.name}"><Icon name={item.icon} size={16} /><div><strong>{item.name}</strong><code>{item.id}</code>{#if isBackgroundActive(item)}<small class="background-elapsed" title="Elapsed since the source start time, or the first active report when no timestamp is provided"><Icon name="clock" size={12} />{elapsedTime(item.startedAt, backgroundNow)}{#if item.startedAt !== undefined}<span>{' elapsed'}</span>{/if}</small>{/if}</div><span class="background-state">{backgroundStatus(item, item.kind === 'Shell' ? 'running' : 'working')}</span></button></li>{/each}</ul>
-      {:else}<p class="subtle">No {backgroundTab} background work is currently reported.</p>{/if}
-      {#if selectedBackgroundItem}
-        <section class="background-detail" aria-label="Background work details">
-          <header><div><h3>{selectedBackgroundItem.kind} details</h3><p>Read-only information</p></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Close details" onclick={() => selectedBackgroundKey = null}><Icon name="close" /></button></header>
-          <dl><dt>Name</dt><dd>{selectedBackgroundItem.name}</dd><dt>ID</dt><dd><code>{selectedBackgroundItem.id}</code></dd><dt>State</dt><dd>{backgroundStatus(selectedBackgroundItem, selectedBackgroundItem.kind === 'Shell' ? 'running' : 'working')}</dd><dt>Started</dt><dd>{selectedBackgroundItem.startedAt ? new Date(selectedBackgroundItem.startedAt).toLocaleString() : 'Unknown'}</dd></dl>
-        </section>
+    <dialog class="background-popup background-list" bind:this={backgroundDialog} aria-labelledby="background-title" onclose={closeBackground}>
+      <header><div><h2 id="background-title">Background work</h2><p>Shell jobs and agents from this session.{#if companion.connection !== 'online'} Showing the last report.{/if}</p></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Close background work" onclick={() => backgroundDialog?.close()}><Icon name="close" /></button></header>
+      <div class="background-tabs" role="group" aria-label="Filter background work by status">
+        <button type="button" aria-pressed={backgroundTab === 'active'} onclick={() => backgroundTab = 'active'}>Active <span>{activeBackgroundItems.length}</span></button>
+        <button type="button" aria-pressed={backgroundTab === 'stopped'} onclick={() => backgroundTab = 'stopped'}>Stopped <span>{stoppedBackgroundItems.length}</span></button>
+      </div>
+      {#if shownBackgroundItems.length}
+        <ul>
+          {#each shownBackgroundItems as item (item.kind + item.id)}
+            <li><button type="button" class="background-item" onclick={() => openBackgroundDetail(item)} aria-haspopup="dialog">
+              <span class="background-mark"><Icon name={item.icon} size={18} /></span>
+              <span class="background-item-copy"><strong>{item.name}</strong><small>{item.kind} · {item.id}</small></span>
+              <span class="background-item-meta"><span class="background-state" class:active={isBackgroundActive(item)}>{backgroundStatus(item, item.kind === 'Shell' ? 'running' : 'working')}</span>{#if isBackgroundActive(item) && item.startedAt !== undefined}<small class="background-elapsed">{elapsedTime(item.startedAt, backgroundNow)} elapsed</small>{/if}</span>
+              <Icon name="chevron" size={16} class="background-chevron" />
+            </button></li>
+          {/each}
+        </ul>
+      {:else}
+        <div class="background-empty"><Icon name="activity" size={22} /><strong>No {backgroundTab} work reported</strong><p>Shell jobs and subagents appear here when Pi reports them.</p></div>
       {/if}
+    </dialog>
+
+    <dialog class="background-popup background-detail" bind:this={backgroundDetailDialog} aria-labelledby="background-detail-title" onclose={() => selectedBackgroundKey = null}>
+      <header><div><div class="background-kicker">Background work{#if selectedBackgroundKey} / {selectedBackgroundKey.kind}{/if}</div><h2 id="background-detail-title">{selectedBackgroundItem?.name ?? 'Task details'}</h2></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Back to background work" title="Back to background work" onclick={() => backgroundDetailDialog?.close()}><Icon name="close" /></button></header>
+      {#if selectedBackgroundItem}
+        <dl>
+          <div><dt>State</dt><dd>{backgroundStatus(selectedBackgroundItem, selectedBackgroundItem.kind === 'Shell' ? 'running' : 'working')}</dd></div>
+          <div><dt>Started</dt><dd>{selectedBackgroundItem.startedAt ? new Date(selectedBackgroundItem.startedAt).toLocaleString() : 'Unknown'}</dd></div>
+          <div><dt>Task ID</dt><dd><code>{selectedBackgroundItem.id}</code></dd></div>
+        </dl>
+        <section class="background-output" aria-labelledby="background-output-title">
+          <h3 id="background-output-title">{selectedBackgroundItem.kind === 'Shell' ? 'Shell output' : 'Agent report'}</h3>
+          {#if selectedBackgroundItem.output}
+            <p>Latest reported snapshot · may be truncated</p>
+            <pre>{selectedBackgroundItem.output}</pre>
+          {:else}
+            <p>Pi hasn’t reported {selectedBackgroundItem.kind === 'Shell' ? 'output' : 'a report'} for this task yet.</p>
+          {/if}
+        </section>
+      {:else}<p class="subtle">This task is no longer in the latest report.</p>{/if}
     </dialog>
 
     <dialog class="background-popup task-popup" bind:this={taskDialog} aria-labelledby="tasks-title" onclose={focusSessionMenu}>
       <header><div><h2 id="tasks-title">Tracked tasks</h2><p>{completedTasks} of {taskLeaves.length} complete{#if companion.connection !== 'online'} · last reported{/if}</p></div><button type="button" class="btn btn-ghost btn-icon" aria-label="Close tracked tasks" onclick={() => taskDialog?.close()}><Icon name="close" /></button></header>
       {#if tasks.length}
+        <progress class="task-progress" max={Math.max(taskLeaves.length, 1)} value={completedTasks} aria-label="Tracked tasks completed"></progress>
         <ol class="task-list" aria-label="Task list">
           {#each tasks as task (task.id)}
             <li class:subtask={Boolean(task.parentId)} data-status={task.status}>
-              <Icon name={task.status === 'completed' ? 'check' : task.status === 'in_progress' ? 'activity' : 'clock'} size={16} />
-              <div><strong>{task.title}</strong>{#if task.status === 'in_progress' && task.activeForm}<small>{task.activeForm}</small>{/if}{#if task.details}<p>{task.details}</p>{/if}<span class="task-status">{taskLabels[task.status]}</span></div>
+              <span class="task-mark"><Icon name={task.status === 'completed' ? 'check' : task.status === 'in_progress' ? 'activity' : 'clock'} size={16} /></span>
+              <div class="task-copy">
+                <strong>{task.title}</strong>
+                {#if task.status === 'in_progress' && task.activeForm}<small>{task.activeForm}</small>{/if}
+                {#if task.details}<p>{task.details}</p>{/if}
+                <span class="task-status">{taskLabels[task.status]}</span>
+              </div>
             </li>
           {/each}
         </ol>
       {:else}<p class="task-empty">No tracked tasks in this session. Pi Jar tasks appear automatically; other extensions can publish compatible task snapshots.</p>{/if}
+    </dialog>
+
+    <dialog class="background-popup model-popup" bind:this={modelDialog} aria-labelledby="model-title" onclose={() => { if (!document.activeElement || document.activeElement === document.body) focusSessionMenu(); }}>
+      <header>
+        <div><h2 id="model-title">Change model</h2><p>Choose the model Pi will use for this session.</p></div>
+        <button type="button" class="btn btn-ghost btn-icon" aria-label="Close model picker" onclick={() => modelDialog?.close()}><Icon name="close" /></button>
+      </header>
+      <label class="model-search"><Icon name="search" size={16} /><span class="sr-only">Filter models</span><input class="input" type="search" placeholder="Search models or providers…" bind:value={modelFilter} /></label>
+      {#if changingModel}<p class="model-note" role="status">Changing model…</p>
+      {:else if !canChangeModel}<p class="model-note" role="status">Pi must be connected and idle to change models.</p>{/if}
+      {#if shownModels.length}
+        <ul class="model-list" aria-label="Available models">
+          {#each shownModels as model (model.provider + '/' + model.id)}
+            {@const current = session.mainModel === model.id && session.mainModelProvider === model.provider}
+            <li><button type="button" class="model-item" disabled={current || !canChangeModel} onclick={() => changeModel(model.provider + '/' + model.id)}>
+              <span><strong>{model.name || model.id}</strong><small>{model.provider}/{model.id}</small></span>
+              {#if current}<span class="badge count quiet">Current</span>{/if}
+            </button></li>
+          {/each}
+        </ul>
+      {:else}<p class="model-note">{modelFilter ? 'No models match your search.' : 'Pi has not reported any available models.'}</p>{/if}
+    </dialog>
+
+    <dialog class="background-popup file-change-popup" bind:this={changeDialog} aria-labelledby="file-change-title" onclose={() => changeEntry = null}>
+      <header>
+        <div><h2 id="file-change-title">{changeEntry ? fileAction(changeEntry) : 'File change'}</h2>{#if changeSummary?.kind === 'file'}<p><code>{changeSummary.path}</code></p>{/if}</div>
+        <button type="button" class="btn btn-ghost btn-icon" aria-label="Close file change" onclick={() => changeDialog?.close()}><Icon name="close" /></button>
+      </header>
+      {#if changeSummary?.kind === 'file' && changeSummary.replacements.length}
+        <div class="change-modal-body">{@render fileContent(changeSummary.replacements, changeEntry?.title.toLowerCase() === 'write')}</div>
+      {:else}<p class="change-modal-note">No file content was captured for this operation.</p>{/if}
+      {#if changeParts?.result}<section class="background-output"><h3>Tool result</h3><pre>{changeParts.result}</pre></section>{/if}
     </dialog>
 
     {#if reconnecting}<div class="composer-notice" role="status">Pi is reconnecting. Your draft and attachments are kept.</div>{/if}
@@ -648,7 +799,7 @@
       {#if tab !== 'activity'}
         <header class="accessory-head">
           <button type="button" class="btn btn-ghost btn-sm" onclick={() => selectTab('activity')}><Icon name="back" size={16} />Activity</button>
-          <h2>{tab === 'files' ? 'Shared files' : 'Changes'}</h2>
+          <h2><Icon name={tab === 'files' ? 'folder' : 'diff'} size={17} />{tab === 'files' ? 'Shared files' : 'Changed files'}</h2>
           <button type="button" class="btn btn-ghost btn-icon" aria-label="Close {tab === 'files' ? 'shared files' : 'changes'}" onclick={() => selectTab('activity')}><Icon name="close" size={16} /></button>
         </header>
       {/if}
@@ -659,12 +810,11 @@
             <!-- Scrollable region must be keyboard-focusable (WCAG 2.1.1). -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
             <div class="feed scroll" bind:this={feedEl} use:previewLinks={{ sessionId: id, files, loadFiles: previewFileList, onpreview: showPreview, onerror: previewError }} onscroll={onFeedScroll} tabindex="0" aria-label="Session activity">
-              <p class="line banner"><span class="glyph">~</span><span>{prettyPath(session.cwd)}</span></p>
+              <p class="chat-heading"><Icon name="chat" size={16} />Conversation</p>
               {#if feed.length === 0}
                 <p class="line dim"><span class="glyph">#</span><span>Waiting for Pi. Replies, tool calls and questions stream here.</span></p>
               {:else}
-                <ol aria-live="polite" aria-relevant="additions">
-                  {#each feed as entry, index (entry.id)}
+                {#snippet activityRow(entry: ActivityEntry, index: number)}
                     {@const liveThought = entry.kind === 'thinking' && index === feed.length - 1 && session.status === 'active'}
                     <li class="line {entry.kind} {entry.status ?? ''}" class:live-thought={liveThought}>
                       <span class="glyph" aria-hidden="true">{glyph[entry.kind]}</span>
@@ -675,6 +825,8 @@
                           <div class="cmd">
                             {#if summary.kind === 'command'}
                               <b class="shell-label" title={summary.command}>{shellLabel(inputFor(entry, parts.args), entry.status)}</b>
+                            {:else if isFileChange(entry)}
+                              <b>{fileAction(entry)}</b>
                             {:else}
                               <b>{entry.title}</b>
                             {/if}
@@ -693,14 +845,16 @@
                               <code class="path-chip">{summary.path}</code>
                               {#if summary.range}<span class="range">{summary.range}</span>{/if}
                             </div>
-                            {#if entry.title.toLowerCase() === 'edit' && (summary.oldText || summary.newText)}
-                              <details class="edit-snippet">
-                                <summary>edit preview</summary>
-                                <div class="edit-pair">
-                                  {#if summary.oldText}<pre class="old-snippet">{summary.oldText}</pre>{/if}
-                                  {#if summary.newText}<pre class="new-snippet">{summary.newText}</pre>{/if}
-                                </div>
-                              </details>
+                            {#if isFileChange(entry)}
+                              <div class="change-actions">
+                                {#if summary.replacements.length}
+                                  <details class="edit-snippet">
+                                    <summary>Preview change{summary.replacements.length > 1 ? ` · ${summary.replacements.length} edits` : ''}</summary>
+                                    {@render fileContent(summary.replacements, entry.title.toLowerCase() === 'write')}
+                                  </details>
+                                {/if}
+                                <button type="button" class="btn btn-ghost btn-sm" aria-haspopup="dialog" aria-label="Open details for {summary.path}" onclick={() => openFileChange(entry)}><Icon name="maximize" size={14} />Details</button>
+                              </div>
                             {/if}
                           {:else if summary.kind === 'search'}
                             <div class="tool-summary">
@@ -718,9 +872,9 @@
                               {/each}
                             </dl>
                           {/if}
-                          {#if parts.result && summary.kind !== 'command'}
+                          {#if parts.result && summary.kind !== 'command' && !isFileChange(entry)}
                             {@const lines = lineCount(parts.result)}
-                            <details class="out" open={entry.status === 'error' || lines <= 6}>
+                            <details class="out" open={entry.status === 'error'}>
                               <summary>output · {lines} {lines === 1 ? 'line' : 'lines'}</summary>
                               <pre class:error-output={entry.status === 'error'}>{parts.result}</pre>
                             </details>
@@ -742,11 +896,9 @@
                             </summary>
                             <div class="md thought-body" use:prettify={{ text: entry.body, final: !liveThought }}>{@html renderMarkdown(entry.body)}</div>
                           </details>
-                          {#if liveThought && lastThoughtLine(entry.body)}
-                            <p class="thought-peek" aria-hidden="true">{lastThoughtLine(entry.body)}</p>
-                          {/if}
                         {:else if entry.kind === 'assistant'}
                           {@const final = entry !== feed.at(-1) || session.status !== 'active'}
+                          <div class="speaker">Pi</div>
                           <div class="md" use:prettify={{ text: entry.body, final }}>{@html renderMarkdown(entry.body)}</div>
                         {:else if entry.kind === 'user'}
                           <div class="speaker">You <span>{entry.title === 'You' ? 'Message' : entry.title.replace('You · ', '')}</span></div>
@@ -758,6 +910,16 @@
                       </div>
                       <time datetime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
                     </li>
+                {/snippet}
+                <ol aria-live="polite" aria-relevant="additions">
+                  {#each activityGroups as group (group.id)}
+                    {#if group.routine}
+                      <li class="routine-activity"><details><summary>Agent activity · {group.rows.length} {group.rows.length === 1 ? 'event' : 'events'}</summary>
+                        <ol>{#each group.rows as row (row.entry.id)}{@render activityRow(row.entry, row.index)}{/each}</ol>
+                      </details></li>
+                    {:else}
+                      {@render activityRow(group.rows[0].entry, group.rows[0].index)}
+                    {/if}
                   {/each}
                 </ol>
               {/if}
@@ -837,14 +999,21 @@
                     <button type="button" aria-pressed={diffScope === 'worktree'} disabled={ended || reconnecting} onclick={() => loadDiff(staged, reviewWorktree, 'worktree')}>Entire worktree</button>
                   </div>
                   <p class="scope-note">{diff?.scope === 'session' ? 'Shows Git changes for files edited in the current session branch.' : 'Shows Git changes in the selected worktree.'}</p>
-                  <label class="diff-filter"><Icon name="search" size={16} /><span class="sr-only">Filter changed files</span><input class="input" type="search" placeholder="Filter session files…" bind:value={diffFilter} /></label>
-                  {#if diffFilter}<button class="btn btn-sm" onclick={() => (diffFilter = '')}>Clear file filter</button>{/if}
-                  <p class="diff-count" aria-live="polite">{shownChangedFiles.length} of {changedFiles.length} files · <span class="plus">+{diffStats.add}</span> <span class="minus">−{diffStats.del}</span></p>
+
                   {#if diff?.warnings?.length}<p class="diff-warning" role="status">{diff.warnings.join(' ')}</p>{/if}
                 </div>
               </details>
               <button class="btn btn-ghost btn-icon refresh" aria-label="Refresh changes" onclick={() => loadDiff()} disabled={ended}><Icon name="refresh" size={16} /></button>
             </div>
+            {#if changedFiles.length || diffFilter}
+              <div class="diff-overview">
+                <label class="diff-filter"><Icon name="search" size={16} /><span class="sr-only">Filter changed files</span><input class="input" type="search" placeholder="Filter changed files…" bind:value={diffFilter} /></label>
+                <p class="diff-count diff-total" aria-live="polite">
+                  <span>{#if diffFilter}{shownChangedFiles.length} of {/if}{diffStats.files} {diffStats.files === 1 ? 'file' : 'files'}</span>
+                  <span class="diff-delta"><span class="plus" aria-label="{diffStats.add} additions">+{diffStats.add}</span><span class="minus" aria-label="{diffStats.del} deletions">−{diffStats.del}</span></span>
+                </p>
+              </div>
+            {/if}
             {#if shownChangedFiles.length}
               <nav class="diff-navigation" aria-label="Changed file navigation">
                 <label for="changes-file" class="sr-only">Select changed file</label>
@@ -969,38 +1138,63 @@
   .background-popup h2 { margin: 0; font-size: 1.1rem; }
   .background-popup header p { margin: 6px 0 0; color: var(--text-2); font-size: 0.8rem; }
   .background-popup header button { flex: none; min-width: 44px; min-height: 44px; }
-  .background-popup h3 { margin: 20px 0 8px; font-size: 0.8rem; color: var(--text-2); }
-  .background-popup ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
-  .background-popup li { padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); box-shadow: var(--clay-soft); }
-  .background-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px; border: 0; border-radius: inherit; color: inherit; text-align: left; background: transparent; cursor: pointer; }
+  .background-list { width: min(580px, calc(100vw - 24px)); }
+  .background-list ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .background-list li, .task-list li { padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+  .background-menu-action .count { margin-left: auto; }
+  .background-item { width: 100%; min-height: 60px; display: flex; align-items: center; gap: 10px; padding: 10px; border: 0; border-radius: inherit; color: inherit; text-align: left; background: transparent; cursor: pointer; }
   .background-item:hover { background: var(--surface-3); }
-  .background-item > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
-  .background-tabs { display: flex; gap: 8px; margin: 18px 0 12px; }
-  .background-tabs button { min-height: 40px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); background: var(--surface-2); cursor: pointer; }
-  .background-tabs button.active { border-color: var(--accent-line); color: var(--accent-text); background: var(--accent-soft); }
-  .background-tabs span { margin-left: 5px; font-variant-numeric: tabular-nums; }
-  .background-detail { margin-top: 16px; padding: 14px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); }
-  .background-detail header { align-items: center; }
-  .background-detail h3 { margin: 0; }
-  .background-detail dl { display: grid; grid-template-columns: minmax(70px, auto) 1fr; gap: 8px 12px; margin: 16px 0 0; font-size: .8rem; }
-  .background-detail dt { color: var(--text-2); }
+  .background-mark { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: var(--surface-3); color: var(--text-2); }
+  .background-item-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
+  .background-item-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+  .background-item-meta { display: grid; justify-items: end; gap: 3px; text-align: right; }
+  .background-item :global(.background-chevron) { flex: none; color: var(--text-2); }
+  .background-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 16px 0 12px; padding: 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+  .background-tabs button { min-height: 44px; padding: 0 8px; border: 1px solid transparent; border-radius: 8px; color: var(--text-2); background: transparent; cursor: pointer; }
+  .background-tabs button[aria-pressed='true'] { border-color: var(--accent-line); color: var(--accent-text); background: var(--accent-soft); font-weight: 650; }
+  .background-tabs span { margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .background-empty { display: grid; justify-items: center; gap: 6px; padding: 24px 12px; border: 1px dashed var(--border-strong); border-radius: 12px; text-align: center; color: var(--text-2); }
+  .background-empty p { margin: 0; font-size: .8rem; }
+  .background-detail { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+  .background-detail::backdrop { background: rgb(0 0 0 / 24%); }
+  .background-detail h2 { overflow-wrap: anywhere; }
+  .background-kicker { margin-bottom: 6px; color: var(--text-2); font-size: .75rem; }
+  .background-detail dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: 12px; margin: 16px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); font-size: .85rem; }
+  .background-detail dt { margin-bottom: 3px; color: var(--text-2); font-size: .75rem; }
   .background-detail dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
-  .background-popup strong, .background-popup code { overflow-wrap: anywhere; }
-  .background-popup strong { font-size: 0.85rem; }
-  .background-popup code { color: var(--text-3); font-size: 0.7rem; }
-  .background-state { flex: none; font-size: 0.7rem; color: var(--accent-text); }
-  .background-elapsed { display: flex; align-items: center; gap: 5px; color: var(--text-2); font-size: .75rem; font-variant-numeric: tabular-nums; }
-  .task-popup[open] { display: flex; flex-direction: column; gap: 18px; overflow: hidden; }
-  .task-popup header { flex: none; }
-  .task-list { display: grid; gap: 10px; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; }
-  .task-list li { align-items: flex-start; }
-  .task-list li.subtask { margin-left: 20px; }
+  .background-popup strong { font-size: 0.875rem; overflow-wrap: anywhere; }
+  .background-state { padding: 2px 7px; border-radius: 6px; background: var(--surface-3); color: var(--text-2); font-size: .75rem; }
+  .background-state.active { background: var(--accent-soft); color: var(--accent-text); }
+  .background-elapsed { color: var(--text-2); font-size: .75rem; font-variant-numeric: tabular-nums; }
+  .model-popup { width: min(620px, calc(100vw - 24px)); }
+  .model-popup[open] { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+  .model-search { display: flex; align-items: center; gap: 8px; }
+  .model-search input { flex: 1; min-width: 0; }
+  .model-list { display: grid; gap: 6px; min-height: 0; margin: 0; padding: 2px; overflow: auto; list-style: none; }
+  .model-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 54px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--text); text-align: start; }
+  .model-item:not(:disabled) { cursor: pointer; }
+  .model-item:not(:disabled):hover { background: var(--surface-3); }
+  .model-item small { display: block; margin-top: 3px; color: var(--text-2); overflow-wrap: anywhere; }
+  .model-note { margin: 0; color: var(--text-2); font-size: .85rem; }
+  .background-output { margin-top: 18px; }
+  .background-output h3 { margin: 0 0 4px; font-size: .95rem; }
+  .background-output p { margin: 0 0 10px; color: var(--text-2); font-size: .8rem; }
+  .background-output pre { margin: 0; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--code-bg); font: .82rem/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .task-popup { width: min(600px, calc(100vw - 24px)); }
+  .task-popup[open] { display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
+  .task-popup header, .task-progress { flex: none; }
+  .task-progress { width: 100%; height: 8px; accent-color: var(--accent); }
+  .task-list { display: grid; gap: 8px; min-height: 0; overflow: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; }
+  .task-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; padding: 12px; }
+  .task-list li.subtask { margin-inline-start: clamp(10px, 4vw, 24px); }
+  .task-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--surface-3); color: var(--text-2); }
+  .task-copy { display: grid; gap: 4px; }
+  .task-copy strong { line-height: 1.45; }
   .task-list small, .task-list p, .task-empty { margin: 0; color: var(--text-2); font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
-  .task-empty { margin-top: 20px; }
-  .task-status { justify-self: start; padding: 3px 8px; border-radius: 8px; background: var(--surface-3); color: var(--text-2); font-size: .7rem; }
+  .task-status { justify-self: start; margin-top: 2px; padding: 3px 8px; border-radius: 8px; background: var(--surface-3); color: var(--text-2); font-size: .75rem; white-space: nowrap; }
   .task-list [data-status='in_progress'] { border-color: var(--accent-line); }
-  .task-list [data-status='in_progress'] .task-status { background: var(--accent-soft); color: var(--accent-text); }
-  .task-list [data-status='completed'] .task-status { color: var(--ok); }
+  .task-list [data-status='in_progress'] :is(.task-mark, .task-status) { background: var(--accent-soft); color: var(--accent-text); }
+  .task-list [data-status='completed'] :is(.task-mark, .task-status) { color: var(--ok); }
   .shell-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto !important; min-width: 0; }
   /* Fills the content area; only regions inside the panel scroll. */
   .detail {
@@ -1020,8 +1214,12 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: var(--surface);
   }
 
   .head > .btn-icon { width: 48px; min-width: 48px; min-height: 48px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); box-shadow: var(--clay-soft); }
@@ -1052,11 +1250,10 @@
   .info { border: 1px solid var(--border); border-radius: 16px; background: var(--surface); box-shadow: var(--clay-pressed); }
   .info:not([hidden]) { padding: 10px; }
 
-  .title span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .title-copy { display: grid; min-width: 0; gap: 3px; }
+  .title-copy strong, .title-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title-copy small { color: var(--text-2); font-size: .75rem; font-weight: 500; }
+  .title button { color: var(--text); }
 
   .title :global(.caret) {
     flex: none;
@@ -1115,7 +1312,7 @@
   .menu-actions > button { justify-content: flex-start; min-height: 44px; }
   .menu-actions p { margin: 2px 10px 6px; color: var(--text-3); font-size: 0.75rem; }
   .accessory-head { display: flex; align-items: center; gap: 10px; min-height: 44px; }
-  .accessory-head h2 { flex: 1; margin: 0; font-size: 0.95rem; }
+  .accessory-head h2 { display: flex; align-items: center; gap: 8px; flex: 1; margin: 0; font-size: 0.95rem; }
   .accessory-head > button { border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); box-shadow: var(--clay-soft); }
 
   .body {
@@ -1201,19 +1398,20 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .banner,
-  .dim,
-  .lifecycle {
-    color: var(--term-dim);
-  }
-
-  .banner {
-    margin-bottom: 8px;
-  }
-
-  .banner .glyph {
-    color: var(--term-accent);
-  }
+  .dim, .lifecycle { color: var(--term-dim); }
+  .chat-heading { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; padding-bottom: 10px; border-bottom: 1px solid var(--term-line); color: var(--term-dim); font: 650 .82rem var(--sans, sans-serif); }
+  .routine-activity { min-width: 0; font-family: var(--sans, sans-serif); }
+  .routine-activity > details { border: 1px solid var(--term-line); border-radius: 10px; }
+  .routine-activity summary { padding: 10px 12px; cursor: pointer; color: var(--term-dim); }
+  .routine-activity ol { padding: 0 12px 10px; }
+  .file-change-popup { width: min(820px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+  .file-change-popup code { overflow-wrap: anywhere; }
+  .change-modal-body, .change-modal-note { margin-top: 16px; }
+  .change-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .change-actions details { width: 100%; }
+  .edit-pair b { display: block; margin: 3px 0; color: var(--text-2); font: 650 .75rem var(--sans, sans-serif); }
+  .edit-pair > div { min-width: 0; }
+  .file-change-popup .edit-pair pre { max-height: 55dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
   .line.user {
     margin: 14px 0 14px clamp(0px, 4vw, 36px);
@@ -1282,21 +1480,6 @@
     font-size: .85rem;
   }
 
-  .thought-peek {
-    margin: 4px 0 0;
-    padding-left: 1.5ch;
-    overflow: hidden;
-    color: var(--term-dim);
-    font-family: var(--sans, sans-serif);
-    font-size: .8rem;
-    font-style: italic;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    animation: peek-in .35s ease-out;
-    mask-image: linear-gradient(90deg, #000 85%, transparent);
-  }
-
-  details.thought[open] + .thought-peek { display: none; }
 
   @keyframes shimmer {
     from { background-position: 100% 0; }
@@ -1840,13 +2023,17 @@
   .new-file { color: var(--accent-text); }
   .diff-filter { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
   .diff-filter input { width: 100%; min-width: 0; min-height: 44px; }
-  .diff-count { flex: none; color: var(--text-3); font-size: 0.75rem; }
+  .diff-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+  .diff-overview .diff-filter { flex: 1 1 11rem; }
+  .diff-count { flex: none; color: var(--text-2); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+  .diff-total, .diff-delta { display: flex; align-items: center; gap: 10px; margin: 0; }
+  .diff-delta { padding: 3px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
   .diff-navigation { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
   .diff-navigation select { flex: 1; width: 0; min-width: 0; min-height: 44px; }
   .diff-navigation button { flex: none; min-width: 44px; min-height: 44px; }
-  .diff-file { margin: 12px; min-width: 0; overflow: hidden; border: 1px solid var(--border-strong); border-top: 3px solid var(--accent-line); border-radius: 16px; background: var(--surface); box-shadow: var(--clay-soft); }
+  .diff-file { margin: 12px; min-width: 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); }
   .diff-file + .diff-file { margin-top: 20px; }
-  .diff-file-head { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 12px; border-bottom: 2px solid var(--border-strong); background: var(--surface-2); box-shadow: var(--clay-pressed); cursor: pointer; list-style: none; }
+  .diff-file-head { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 12px; border-bottom: 1px solid var(--border-strong); background: var(--surface-2); cursor: pointer; list-style: none; }
   .diff-file-head::-webkit-details-marker { display: none; }
   .diff-file-head:hover { background: var(--surface-3); }
   .diff-file[open] :global(.diff-caret) { rotate: 90deg; }

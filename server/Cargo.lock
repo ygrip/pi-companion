@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "pi-companion-server"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "axum",
  "chrono",

@@ -53,7 +53,8 @@ export type SessionTelemetry = {
 
 export type TerminalPopup = { id: string; lines: string[]; width: number };
 
-export type BackgroundWorkItem = { id: string; name: string; state?: string; startedAt?: number };
+export type SessionModel = { id: string; provider: string; name: string };
+export type BackgroundWorkItem = { id: string; name: string; state?: string; startedAt?: number; output?: string };
 
 export type SessionTask = { id: string; title: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string; details?: string; parentId?: string };
 
@@ -68,6 +69,8 @@ export type Session = {
   pid: number;
   status: SessionStatus;
   mainModel?: string | null;
+  mainModelProvider?: string | null;
+  availableModels?: SessionModel[];
   effort?: string | null;
   telemetry?: SessionTelemetry;
   remoteEnabled: boolean;

@@ -1,6 +1,7 @@
 import type { BackgroundWork } from './protocol.js';
 
-type Item = { id: string; name: string; state: string; startedAt?: number };
+const MAX_OUTPUT_LENGTH = 12_000;
+type Item = { id: string; name: string; state: string; startedAt?: number; output?: string };
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
@@ -8,8 +9,36 @@ const object = (value: unknown): Record<string, unknown> =>
 export class BackgroundWorkTracker {
   private shells = new Map<string, Item>();
   private agents = new Map<string, Item>();
+  private pendingOutput = new Map<string, { kind: 'shell' | 'agent'; id: string }>();
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  beginOutputRequest(callId: string, tool: string, args: unknown) {
+    const action = object(args);
+    const toolName = tool.split(/[._]/).slice(-2).join('_');
+    if (toolName === 'jar_shell' && action.action === 'output' && typeof action.id === 'string' && this.shells.has(action.id)) {
+      this.pendingOutput.set(callId, { kind: 'shell', id: action.id });
+    } else if (toolName === 'jar_subagent' && action.action === 'report' && typeof action.agent === 'string' && this.agents.has(action.agent)) {
+      this.pendingOutput.set(callId, { kind: 'agent', id: action.agent });
+    }
+  }
+
+  finishOutputRequest(callId: string, result: unknown, isError: boolean) {
+    const request = this.pendingOutput.get(callId);
+    this.pendingOutput.delete(callId);
+    if (!request || isError) return;
+    const itemMap = request.kind === 'shell' ? this.shells : this.agents;
+    const item = itemMap.get(request.id);
+    if (!item) return;
+    const text = object(result).content;
+    if (!Array.isArray(text)) return;
+    const output = text.flatMap(part => {
+      const value = object(part);
+      return value.type === 'text' && typeof value.text === 'string' ? [value.text] : [];
+    }).join('\n').trim();
+    if (!output) return;
+    item.output = output.slice(-MAX_OUTPUT_LENGTH);
+  }
 
   ingest(tool: string, value: unknown) {
     const details = object(value);
@@ -63,7 +92,27 @@ export class BackgroundWorkTracker {
     } else if (activeStates.includes(state) && (!previous || !activeStates.includes(previous.state))) {
       startedAt = this.now();
     }
-    items.set(id, { id, name: typeof value.name === 'string' ? value.name.slice(0, 120) : previous?.name ?? id, state, ...(startedAt !== undefined ? { startedAt } : {}) });
+    const output = this.readOutput(value) ?? previous?.output;
+    const item: Item = {
+      id,
+      name: typeof value.name === 'string' ? value.name.slice(0, 120) : previous?.name ?? id,
+      state
+    };
+    if (startedAt !== undefined) item.startedAt = startedAt;
+    if (output !== undefined) item.output = output.slice(-MAX_OUTPUT_LENGTH);
+    items.set(id, item);
+  }
+
+  private readOutput(value: Record<string, unknown>): string | undefined {
+    const output = typeof value.output === 'string' ? value.output : undefined;
+    const stdout = typeof value.stdout === 'string' ? value.stdout : undefined;
+    const stderr = typeof value.stderr === 'string' ? value.stderr : undefined;
+    if (output !== undefined) return output;
+    if (stdout === undefined && stderr === undefined) return undefined;
+    const streams: string[] = [];
+    if (stdout !== undefined) streams.push(`stdout:\n${stdout}`);
+    if (stderr !== undefined) streams.push(`stderr:\n${stderr}`);
+    return streams.join('\n');
   }
 
   private update(items: Map<string, Item>, id: string, state: string) {

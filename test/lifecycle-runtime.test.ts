@@ -166,14 +166,18 @@ async function sharedLifecycleSession() {
   const bus: Record<string, (value: unknown) => void> = {};
   const compactions: any[] = [];
   const submissions: Array<{ text: string; options: any }> = [];
+  const modelChanges: any[] = [];
+  const availableModels = [{ id: 'gpt-test', provider: 'openai-codex', name: 'GPT Test' }];
   let idle = true;
   const ctx: any = {
     cwd: '/project/demo', hasUI: true, isIdle: () => idle, compact: (options: any) => compactions.push(options),
+    modelRegistry: { getAvailable: () => availableModels },
     ui: { notify() {}, select: async () => undefined, confirm: async () => false,
       input: async () => undefined, custom: async () => undefined, setStatus() {} }
   };
   install({
     getSessionName: () => undefined, getCommands: () => [{ name: "plan", source: "extension" }, { name: "goal", source: "extension" }], appendEntry() {},
+    setModel: async (model: any) => { modelChanges.push(model); ctx.model = model; return true; },
     events: { on(name: string, fn: (value: unknown) => void) { bus[name] = fn; }, emit() {} },
     on: (name: string, handler: any) => { events[name] = handler; },
     registerCommand: (name: string, command: any) => { commands[name] = command; },
@@ -190,7 +194,7 @@ async function sharedLifecycleSession() {
   socket.readyState = 1;
   socket.emit('open');
   return {
-    events, ctx, socket, submissions, bus, compactions,
+    events, ctx, socket, submissions, bus, compactions, modelChanges, availableModels,
     setIdle(value: boolean) { idle = value; },
     close() {
       events.session_shutdown({}, ctx);
@@ -635,6 +639,32 @@ test("native compact is capability advertised, rejects busy sessions and reports
     await nextTurn();
     assert.equal(app.submissions.length, 0);
     assert.equal(app.socket.frames.findLast((frame: any) => frame.event === "command.result").payload.status, "rejected");
+  } finally { app.close(); }
+});
+
+test("native /model is advertised and changes only a model available to this Pi session", async () => {
+  const app = await sharedLifecycleSession();
+  try {
+    const snapshot = app.socket.frames.findLast((frame: any) => frame.type === 'register').session;
+    assert.ok(snapshot.commands.some((command: any) => command.name === 'model' && command.source === 'native'));
+    assert.deepEqual(snapshot.availableModels, [{ id: 'gpt-test', provider: 'openai-codex', name: 'GPT Test' }]);
+    app.socket.emit('message', JSON.stringify({ type: 'command', requestId: 'model-select-1', command: { type: 'model_select', modelId: 'openai-codex/gpt-test' } }));
+    await nextTurn();
+    assert.equal(app.modelChanges[0]?.id, 'gpt-test');
+    assert.equal(app.socket.frames.findLast((frame: any) => frame.event === 'command.result').payload.status, 'accepted');
+    app.socket.emit('message', JSON.stringify({ type: 'command', requestId: 'model-select-2', command: { type: 'model_select', modelId: 'not-available' } }));
+    await nextTurn();
+    assert.equal(app.modelChanges.length, 1);
+    assert.equal(app.socket.frames.findLast((frame: any) => frame.event === 'command.result').payload.status, 'rejected');
+    const before = app.submissions.length;
+    app.socket.emit('message', JSON.stringify({ type: 'command', requestId: 'model-picker-1', command: { type: 'prompt', text: '/model' } }));
+    await nextTurn();
+    const picker = app.socket.frames.findLast((frame: any) => frame.event === 'model.select');
+    assert.deepEqual(picker.payload.models, [{ id: 'gpt-test', provider: 'openai-codex', name: 'GPT Test' }]);
+    app.socket.emit('message', JSON.stringify({ type: 'command', requestId: 'model-slash-1', command: { type: 'prompt', text: '/model openai-codex/gpt-test' } }));
+    await nextTurn();
+    assert.equal(app.submissions.length, before);
+    assert.equal(app.modelChanges.length, 2);
   } finally { app.close(); }
 });
 

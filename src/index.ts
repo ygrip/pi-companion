@@ -197,6 +197,7 @@ export default function companionExtension(pi: ExtensionAPI) {
     bridge.setContext(ctx);
     // Publish a relayed question before anything else so the companion shows it immediately.
     bridge.toolDialogs.start(event.toolName, event.toolCallId, event.args);
+    bridge.beginBackgroundOutputRequest(event.toolCallId, event.toolName, event.args);
     bridge.emit("tool.start", { toolCallId: event.toolCallId, toolName: event.toolName, args: summarize(event.args), input: toolInput(event.args) });
   });
   pi.on("tool_execution_update", event => {
@@ -205,6 +206,7 @@ export default function companionExtension(pi: ExtensionAPI) {
   pi.on("tool_execution_end", (event, ctx) => {
     bridge.setContext(ctx);
     bridge.toolDialogs.end(event.toolCallId);
+    bridge.finishBackgroundOutputRequest(event.toolCallId, event.result, event.isError);
     bridge.ingestBackgroundWork(event.toolName, event.result?.details);
     bridge.emit("tool.end", {
       toolCallId: event.toolCallId,
