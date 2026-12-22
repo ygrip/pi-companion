@@ -67,6 +67,52 @@ async fn automation_crud_persists_and_remote_is_read_start_stop_only() {
     );
     fs::remove_dir_all(&state.data_dir).await.unwrap();
 }
+fn put_definition(path: &str, origin: &str, token: Option<&str>, name: &str, revision: Option<&str>) -> HttpRequest<Body> {
+    let mut body = definition();
+    body["name"] = json!(name);
+    let mut builder = request("PUT", path, Some(origin), token).header("content-type", "application/json");
+    if let Some(revision) = revision {
+        builder = builder.header("if-match", revision);
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
+}
+#[tokio::test]
+async fn automation_update_rejects_stale_revisions_and_paired_devices() {
+    let state = test_state();
+    let local = local_router(state.clone());
+    let remote = remote_router(state.clone());
+    let (_, token) = pair(&state).await;
+    let (_, text) = call(
+        &local,
+        post_json("/api/automations", Some(CONSOLE_ORIGIN), definition()),
+    )
+    .await;
+    let created: Value = serde_json::from_str(&text).unwrap();
+    let path = format!("/api/automations/{}", created["id"].as_str().unwrap());
+    let original = format!("\"{}\"", created["updatedAt"]);
+
+    let admin = put_definition(&path, CONSOLE_ORIGIN, None, "First", Some(&original));
+    let (status, text) = call(&local, admin).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert!(saved["updatedAt"].as_u64() > created["updatedAt"].as_u64());
+
+    let stale = put_definition(&path, CONSOLE_ORIGIN, None, "Stale", Some(&original));
+    assert_eq!(call(&local, stale).await.0, StatusCode::PRECONDITION_FAILED);
+    let malformed = put_definition(&path, CONSOLE_ORIGIN, None, "Broken", Some("*"));
+    assert_eq!(call(&local, malformed).await.0, StatusCode::BAD_REQUEST);
+    let current = format!("\"{}\"", saved["updatedAt"]);
+    let paired = put_definition(&path, DEVICE_ORIGIN, Some(&token), "Paired", Some(&current));
+    assert_eq!(call(&remote, paired).await.0, StatusCode::METHOD_NOT_ALLOWED);
+
+    let (_, text) = call(&local, get(&path, Some(CONSOLE_ORIGIN), None)).await;
+    let unchanged: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(unchanged["name"], "First");
+    // Callers that send no revision, such as the Pi tool, keep their previous behaviour.
+    let unconditional = put_definition(&path, CONSOLE_ORIGIN, None, "Tool", None);
+    assert_eq!(call(&local, unconditional).await.0, StatusCode::OK);
+    fs::remove_dir_all(&state.data_dir).await.unwrap();
+}
 #[tokio::test]
 async fn automation_rejects_invalid_dsl() {
     let local = local_router(test_state());

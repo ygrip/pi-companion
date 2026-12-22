@@ -11,7 +11,9 @@
   import AutomationBadge from '#lib/AutomationBadge.svelte';
   import AutomationPagination from '#lib/AutomationPagination.svelte';
   import { automationDraft, automationTime, automationSchedule, automationNextRun, automationRunTiming, automationTriggerState, pageItems, runLabels } from '#lib/automations.ts';
+  import { automationDrafts, automationWriteHeaders, createRequestFence, warnAboutUnsavedDrafts } from '#lib/automation-drafts.ts';
   import { errorMessage } from '#lib/toast.svelte.ts';
+  import { ApiError } from '#lib/workspace-connection.ts';
   import type { Automation, AutomationDraft, AutomationRun } from '#lib/types.ts';
   const id = $derived(page.params.id ?? '');
   const base = $derived('/api/automations/' + encodeURIComponent(id));
@@ -22,6 +24,10 @@
   let actionError = $state('');
   let busy = $state(false);
   let editing = $state(false);
+  let editor = $state<ReturnType<typeof AutomationEditor>>();
+  // Plain values: reading them must not restart the polling effect.
+  const fence = createRequestFence();
+  let shownId: string | undefined;
   let confirmingDelete = $state(false);
   let desktop = $state(false);
   let tab = $state<'summary' | 'history'>('summary');
@@ -56,53 +62,91 @@
   $effect(() => {
     if (!mounted) return;
     const url = base;
+    const requestedId = id;
     let alive = true;
-    const refresh = async (initial = false) => {
-      if (initial) { loading = true; automation = null; runs = []; error = ''; }
+    // A reconnect restarts this effect; keep the current view unless the automation changed.
+    if (shownId !== requestedId) { shownId = undefined; loading = true; automation = null; runs = []; error = ''; editing = false; confirmingDelete = false; }
+    const poll = async () => {
+      const ticket = fence.begin();
       try {
         const [definition, history] = await Promise.all([companion.request<Automation>(url), companion.request<{ runs: AutomationRun[] }>(url + '/runs')]);
-        if (!alive) return;
+        if (!alive || !fence.accept(ticket)) return;
         automation = definition; runs = history.runs; error = '';
-      } catch (cause) { if (alive) error = errorMessage(cause); }
-      finally { if (alive) loading = false; }
+        if (shownId !== requestedId) { shownId = requestedId; editing = automationDrafts.has(requestedId); }
+        loading = false;
+      } catch (cause) {
+        if (!alive || !fence.accept(ticket)) return;
+        error = errorMessage(cause); loading = false;
+      }
     };
-    void refresh(true);
-    const timer = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 5000);
+    void poll();
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') void poll(); }, 5000);
     return () => { alive = false; clearInterval(timer); };
   });
-  async function refresh() {
-    const history = await companion.request<{ runs: AutomationRun[] }>(base + '/runs');
-    runs = history.runs;
+  async function refreshRuns() {
+    const url = base;
+    const ticket = fence.begin();
+    const history = await companion.request<{ runs: AutomationRun[] }>(url + '/runs');
+    if (url === base && fence.accept(ticket)) runs = history.runs;
   }
-  async function toggleEditor() {
-    tab = 'summary'; editing = !editing;
-    if (editing) {
-      await tick();
-      const form = document.getElementById('automation-editor');
-      let behavior: ScrollBehavior = 'smooth';
-      if (matchMedia('(prefers-reduced-motion: reduce)').matches) behavior = 'instant';
-      form?.scrollIntoView({ behavior, block: 'start' });
-      form?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  async function reloadDefinition(url: string) {
+    const ticket = fence.begin();
+    const latest = await companion.request<Automation>(url);
+    if (url === base && fence.accept(ticket)) automation = latest;
+  }
+  async function writeDefinition(draft: AutomationDraft, baseRevision: number | null) {
+    const url = base;
+    try {
+      const saved = await companion.request<Automation>(url, { method: 'PUT', headers: automationWriteHeaders(baseRevision), body: JSON.stringify(draft) });
+      if (url !== base) return;
+      // Polls already in flight may still carry the previous definition.
+      fence.supersede();
+      automation = saved;
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 412) await reloadDefinition(url);
+      throw cause;
     }
   }
-  async function save(draft: AutomationDraft) {
+  async function toggleEditor() {
+    tab = 'summary';
+    if (editing) { closeEditor(); return; }
+    editing = true;
+    await tick();
+    const form = document.getElementById('automation-editor');
+    let behavior: ScrollBehavior = 'smooth';
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) behavior = 'instant';
+    form?.scrollIntoView({ behavior, block: 'start' });
+    form?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  }
+  function closeEditor() {
+    if (editor) editor.requestClose();
+    else editing = false;
+  }
+  async function save(draft: AutomationDraft, baseRevision: number | null) {
+    const url = base;
     busy = true;
     try {
-      automation = await companion.request<Automation>(base, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(draft) });
-      editing = false;
+      await writeDefinition(draft, baseRevision);
+      if (url === base) editing = false;
     } finally { busy = false; }
   }
   async function act(action: 'start' | 'stop' | 'toggle' | 'delete') {
     busy = true; actionError = '';
     try {
-      if (action === 'delete') { await companion.request(base, { method: 'DELETE' }); await goto('/automations'); }
-      else if (action === 'toggle' && automation) await save({ ...automationDraft(automation), enabled: !automation.enabled });
-      else { await companion.request(base + '/' + action, { method: 'POST' }); await refresh(); }
+      if (action === 'delete') {
+        const deletedId = id;
+        await companion.request(base, { method: 'DELETE' });
+        automationDrafts.discard(deletedId);
+        await goto('/automations');
+      }
+      else if (action === 'toggle' && automation) await writeDefinition({ ...automationDraft(automation), enabled: !automation.enabled }, automation.updatedAt);
+      else { await companion.request(base + '/' + action, { method: 'POST' }); await refreshRuns(); }
     } catch (cause) { actionError = errorMessage(cause); }
     finally { busy = false; }
   }
 </script>
 <svelte:head><title>{automation?.name ?? 'Automation'} · Pi Companion</title></svelte:head>
+<svelte:window onbeforeunload={warnAboutUnsavedDrafts} />
 <div class="page automation-workspace automation-detail">
   <a class="automation-back btn btn-ghost" href="/automations"><Icon name="back" size={16} />All automations</a>
   {#if loading}
@@ -173,7 +217,8 @@
           </div>
           {#if !canEdit}<p class="automation-note detail-access-note">{#if companion.isAdmin}To edit the definition or pause its schedule, open the local admin dashboard in a desktop-width window.{:else}Paired devices can start and stop runs. Editing, schedule changes and deletion are available only in the host's local admin dashboard at desktop width.{/if}</p>{/if}
           {#if confirmingDelete && canEdit}<section class="detail-delete-confirm" aria-label="Confirm deletion"><p>Delete this automation and its run history? This cannot be undone.</p><div class="actions"><button class="btn btn-danger" disabled={busy || running} onclick={() => act('delete')}>Delete automation</button><button class="btn" disabled={busy} onclick={() => confirmingDelete = false}>Cancel</button></div></section>{/if}
-          {#if editing && canEdit}<div id="automation-editor" class="detail-editor"><AutomationEditor {automation} {busy} onsave={save} oncancel={() => editing = false} /></div>{/if}
+          {#if editing && canEdit}<div id="automation-editor" class="detail-editor">{#key automation.id}<AutomationEditor bind:this={editor} {automation} {busy} onsave={save} oncancel={() => editing = false} />{/key}</div>
+          {:else if editing}<p class="automation-note" role="status">Editing is unavailable in this layout. Unsaved changes are kept and return when the editor does.</p>{/if}
           <details class="script-view"><summary>View saved JSON definition</summary><pre>{JSON.stringify(automationDraft(automation), null, 2)}</pre></details>
         </section>
       </div>

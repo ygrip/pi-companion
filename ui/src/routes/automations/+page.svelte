@@ -9,6 +9,7 @@
   import PullToRefresh from '#lib/PullToRefresh.svelte';
   import AutomationPagination from '#lib/AutomationPagination.svelte';
   import { pageItems } from '#lib/automations.ts';
+  import { automationDrafts, automationDraftKey, warnAboutUnsavedDrafts } from '#lib/automation-drafts.ts';
   import { companion } from '#lib/companion.svelte.ts';
   import { errorMessage } from '#lib/toast.svelte.ts';
   import type { Automation, AutomationDraft } from '#lib/types.ts';
@@ -16,7 +17,9 @@
   let automations = $state<Automation[]>([]);
   let loading = $state(true);
   let error = $state('');
-  let creating = $state(false);
+  // Reopen the creator when an unsaved new automation is waiting.
+  let creating = $state(automationDrafts.has(automationDraftKey()));
+  let editor = $state<ReturnType<typeof AutomationEditor>>();
   let saving = $state(false);
   let desktop = $state(false);
   let query = $state('');
@@ -38,6 +41,11 @@
     catch (cause) { error = errorMessage(cause); throw cause; }
     finally { loading = false; }
   }
+  function toggleCreator() {
+    if (!creating) creating = true;
+    else if (editor) editor.requestClose();
+    else creating = false;
+  }
   async function create(draft: AutomationDraft) {
     saving = true;
     try {
@@ -47,10 +55,11 @@
   }
 </script>
 <svelte:head><title>Automations · Pi Companion</title></svelte:head>
+<svelte:window onbeforeunload={warnAboutUnsavedDrafts} />
 <div class="page automation-workspace">
   <PullToRefresh onrefresh={load} />
-  <header class="automation-hero"><div class="hero-copy"><img class="clay-icon" src={clayIcon} alt="" /><div><span class="eyebrow">YOUR WORK, ON AUTOPILOT</span><h1>Automations</h1><p class="subtle">Small routines. More room for the work that matters.</p></div></div>{#if canEdit}<button class="btn btn-primary" aria-expanded={creating} onclick={() => creating = !creating}><Icon name="plus" />{creating ? 'Close editor' : 'Create automation'}</button>{/if}</header>
-  {#if creating && canEdit}<AutomationEditor busy={saving} onsave={create} oncancel={() => creating = false} />{/if}
+  <header class="automation-hero"><div class="hero-copy"><img class="clay-icon" src={clayIcon} alt="" /><div><span class="eyebrow">YOUR WORK, ON AUTOPILOT</span><h1>Automations</h1><p class="subtle">Small routines. More room for the work that matters.</p></div></div>{#if canEdit}<button class="btn btn-primary" aria-expanded={creating} disabled={saving} onclick={toggleCreator}><Icon name="plus" />{#if creating}Close editor{:else}Create automation{/if}</button>{/if}</header>
+  {#if creating && canEdit}<AutomationEditor bind:this={editor} busy={saving} onsave={create} oncancel={() => creating = false} />{/if}
   {#if error}<div class="bento-card automation-empty" role="alert"><Icon name="alert" /><p>{error}</p><button class="btn" onclick={() => void load().catch(() => {})}>Try again</button></div>
   {:else if loading}<div class="bento-card automation-empty" role="status">Loading your automations…</div>
   {:else}

@@ -428,9 +428,29 @@ async fn create(
     }
     Ok(Json(response_definition(&d)))
 }
+/// `updated_at` doubles as the definition revision. An editor sends the revision it started
+/// from as `If-Match`, so a stale save cannot silently replace a newer definition.
+fn check_revision(headers: &HeaderMap, current: u64) -> ApiResult<()> {
+    let Some(value) = headers.get(header::IF_MATCH) else {
+        return Ok(());
+    };
+    let expected = value
+        .to_str()
+        .ok()
+        .and_then(|text| text.trim_matches('"').parse::<u64>().ok())
+        .ok_or_else(|| bad("If-Match must be an automation revision."))?;
+    if expected != current {
+        return Err((
+            StatusCode::PRECONDITION_FAILED,
+            "This automation changed after you started editing. Review the saved version before saving.".into(),
+        ));
+    }
+    Ok(())
+}
 async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(mut d): Json<Definition>,
 ) -> ApiResult<Json<Value>> {
     validate(&d)?;
@@ -442,9 +462,11 @@ async fn update(
         .position(|d| d.id == id)
         .ok_or((StatusCode::NOT_FOUND, "Automation not found.".into()))?;
     let old = store.data.definitions[i].clone();
+    check_revision(&headers, old.updated_at)?;
     d.id = id;
     d.created_at = old.created_at;
-    d.updated_at = now_secs();
+    // Strictly increasing, so two saves within one second still have distinct revisions.
+    d.updated_at = now_secs().max(old.updated_at + 1);
     let old_runs = store.data.runs.clone();
     store.data.definitions[i] = d.clone();
     prune_history(
