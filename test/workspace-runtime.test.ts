@@ -19,6 +19,7 @@ const source = runeModule('../ui/src/lib/companion.svelte.ts', '\nexport { Compa
   .replaceAll("'./format.ts'", JSON.stringify(new URL('../ui/src/lib/format.ts', import.meta.url).href))
   .replaceAll("'./usage.ts'", JSON.stringify(new URL('../ui/src/lib/usage.ts', import.meta.url).href))
   .replaceAll("'./workspace-connection.ts'", JSON.stringify(new URL('../ui/src/lib/workspace-connection.ts', import.meta.url).href))
+  .replaceAll("'./outbox.ts'", JSON.stringify(new URL('../ui/src/lib/outbox.ts', import.meta.url).href))
   .replaceAll("'./toast.svelte.ts'", JSON.stringify(toast));
 
 test('actual connection store preserves pairing/drafts safety and handles recovery, stale sockets and revocation', async () => {
@@ -213,4 +214,25 @@ test('composer only accepts matching final Pi receipts, never a queued server ac
   store.handleBridge('s', { type: 'event', event: 'quota.refresh.result', payload: { requestId: 'q', status: 'cooldown', retryAt: 'later' } });
   assert.deepEqual(store.quotaRefreshResult('s', 'q'), { requestId: 'q', status: 'cooldown', retryAt: 'later' });
   assert.equal(store.activity.s, undefined, 'control responses do not enter Activity');
+});
+
+test('a sent message leaves the composer at once and its progress is tracked until Pi takes it', async () => {
+  const { Companion } = await import(dataModule(source));
+  const store = new Companion();
+  store.sessions = [{ id: 's', status: 'active', remoteEnabled: true }];
+  store.connection = 'online';
+  const sent: any[] = [];
+  store.live.send = (data: string) => { sent.push(JSON.parse(data)); return true; };
+  assert.equal(store.sendMessage('s', 'change course', 'steer'), true);
+  assert.equal(store.sendMessage('s', 'change course', 'steer'), true);
+  const [first, second] = sent.map(frame => frame.requestId);
+  assert.notEqual(first, second);
+  store.handle({ type: 'command.receipt', sessionId: 's', requestId: first, status: 'queued' });
+  store.handle({ type: 'session.update', sessionId: 's', patch: { submissions: [{ id: first, status: 'queued' }] } });
+  store.handleBridge('s', { type: 'event', event: 'command.result', payload: { requestId: first, status: 'accepted' } });
+  assert.deepEqual(store.outbox.map((item: any) => item.status), ['queued', 'sending']);
+  store.handle({ type: 'session.update', sessionId: 's', patch: { submissions: [{ id: first, status: 'observed' }, { id: second, status: 'cancelled', message: 'stopped' }] } });
+  assert.deepEqual(store.outbox.map((item: any) => [item.id, item.status]), [[second, 'cancelled']]);
+  store.connection = 'offline';
+  assert.equal(store.sendMessage('s', 'later', 'followUp'), false);
 });

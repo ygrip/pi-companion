@@ -169,7 +169,7 @@ A paired device cannot access sessions that have not explicitly enabled remote c
 
 ## Remote messages and delivery status
 
-Every message sent from a paired device keeps one ID and shows what is actually known about it:
+The composer is free as soon as a message is sent. Until Pi takes it, the message stays listed above the composer with its status; one that was rejected, cancelled or not confirmed can be put back into the draft or dismissed. Every message sent from a paired device keeps one ID and shows what is actually known about it:
 
 | Status | Meaning |
 | --- | --- |

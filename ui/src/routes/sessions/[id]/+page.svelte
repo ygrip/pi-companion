@@ -5,6 +5,8 @@
   import ArtifactPreview from '#lib/ArtifactPreview.svelte';
   import BridgePreview from '#lib/BridgePreview.svelte';
   import LocalLinks from '#lib/LocalLinks.svelte';
+  import PendingMessages from '#lib/PendingMessages.svelte';
+  import { restoreToDraft, type PendingMessage } from '#lib/outbox.ts';
   import { localLinks } from '#lib/local-links.ts';
   import { previewLinks } from '#lib/artifact-links.ts';
   import { isBridgeTarget, type PreviewTarget } from '#lib/artifact-preview.ts';
@@ -168,6 +170,7 @@
   const asks = $derived(companion.asks[id] ?? []);
   const files = $derived(companion.files[id] ?? []);
   const serverLinks = $derived(localLinks(feed));
+  const pendingMessages = $derived(companion.outbox.filter(item => item.sessionId === id));
   let preview = $state<PreviewTarget | null>(null);
   const showPreview = (target: PreviewTarget) => { preview = target; };
   const previewError = (message: string) => toasts.show(message, 'error', 7000);
@@ -497,7 +500,17 @@
     const target = id;
     const sentPrompt = prompt;
     const keys = new Set(attachments.map(attachment => attachment.key));
-    const command = mode === 'plan' ? { type: 'plan', text } : { type: steer && session?.status === 'active' ? 'steer' : 'prompt', text };
+    if (mode !== 'plan') {
+      let deliverAs: 'steer' | 'followUp' = 'followUp';
+      if (steer && session?.status === 'active') deliverAs = 'steer';
+      if (!companion.sendMessage(target, text, deliverAs)) {
+        toasts.show('Not connected. Your draft is still here.', 'error');
+        return;
+      }
+      clearSentDraft(sentPrompt, keys);
+      return;
+    }
+    const command = { type: 'plan', text };
     submitting = true;
     try {
       const result = await companion.submitCommand(target, command);
@@ -507,15 +520,25 @@
         toasts.show(result.message ?? fallback, 'error');
         return;
       }
-      if (command.type === 'plan') toasts.show('Plan command sent to Pi.', 'success');
-      if (prompt === sentPrompt) prompt = '';
-      releasePreviews(attachments.filter(attachment => keys.has(attachment.key)));
-      attachments = attachments.filter(attachment => !keys.has(attachment.key));
-      steer = false;
-      follow = true;
-      tab = 'activity';
-      void tick().then(autosize);
+      toasts.show('Plan command sent to Pi.', 'success');
+      clearSentDraft(sentPrompt, keys);
     } finally { if (id === target) submitting = false; }
+  }
+
+  function clearSentDraft(sentPrompt: string, attachmentKeys: Set<number>) {
+    if (prompt === sentPrompt) prompt = '';
+    releasePreviews(attachments.filter(attachment => attachmentKeys.has(attachment.key)));
+    attachments = attachments.filter(attachment => !attachmentKeys.has(attachment.key));
+    steer = false;
+    follow = true;
+    tab = 'activity';
+    void tick().then(autosize);
+  }
+
+  function editAgain(item: PendingMessage) {
+    prompt = restoreToDraft(prompt, item.text);
+    companion.dismissMessage(item.id);
+    void tick().then(() => { promptEl?.focus(); autosize(); });
   }
 
   function onComposerKey(event: KeyboardEvent) {
@@ -1095,6 +1118,7 @@
           {:else if ended}
             <p class="ended"><span class="glyph">!</span>Session ended. History is read-only.</p>
           {:else}
+            <PendingMessages items={pendingMessages} onedit={editAgain} ondismiss={(item) => companion.dismissMessage(item.id)} />
             {#if attachments.length}
               <ul class="selected-attachments" aria-label="Files attached to this message">
                 {#each attachments as attachment (attachment.key)}

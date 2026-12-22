@@ -1,4 +1,5 @@
 import { reduceBridgeMessage, replayActivity, type ActivityEntry } from './activity.ts';
+import { addPending, applyAccepted, applyDelivery, isWaiting, reconcile, removePending, restorePending, type DeliverAs, type Delivery, type PendingMessage } from './outbox.ts';
 import { sortSessions } from './format.ts';
 import { retainUsageSnapshots, type UsageSnapshot } from './usage.ts';
 import { toasts } from './toast.svelte.ts';
@@ -33,6 +34,8 @@ export type CommandOutcome = { status: 'accepted' | 'rejected' | 'unknown'; mess
 export type QuotaRefreshResult = { requestId: string; status: 'updated' | 'cooldown' | 'unavailable' | 'failed'; retryAt?: string };
 type UploadPolicy = { maxUploadMb: number; allowedUploadTypes: string[] };
 
+const OUTBOX_KEY = 'piCompanionOutbox';
+
 function newRequestId() {
   // randomUUID is restricted to secure contexts; Companion also serves a
   // user-controlled LAN workspace over plain HTTP.
@@ -63,6 +66,8 @@ class Companion {
   private diffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sessionRefresh?: Promise<void>;
   private sessionBuffer?: SessionDelta[];
+  /** Messages sent from this tab that Pi has not confirmed; kept across a reload. */
+  outbox = $state.raw<PendingMessage[]>(restorePending(globalThis.sessionStorage?.getItem(OUTBOX_KEY) ?? null));
   private pendingCommands = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; resolve: (outcome: CommandOutcome) => void }>();
 
   private live = new LiveConnection({
@@ -213,6 +218,7 @@ class Companion {
 
   async refresh() {
     await Promise.all([this.refreshSessions(), this.refreshDevices()]);
+    void this.reconcileOutbox();
     await Promise.all([
       ...Object.keys(this.files).filter((id) => this.session(id)).map((id) => this.refreshFiles(id)),
       // Catch up on anything said while this device was offline, asleep or closed.
@@ -445,8 +451,10 @@ class Companion {
       case 'session.update':
         this.sessionBuffer?.push(message);
         this.applySessionDelta(message);
+        this.applySubmissions(message.sessionId ?? message.session?.id, message.patch?.submissions ?? message.session?.submissions);
         break;
       case 'command.receipt':
+        this.applyReceipt(message);
         if (message.status === 'rejected') this.applyCommandResult(message.sessionId, message);
         break;
       case 'resync':
@@ -576,8 +584,80 @@ class Companion {
     });
   }
 
+  /** Send a prompt or steer and free the composer; its progress is tracked in the outbox. */
+  sendMessage(sessionId: string, text: string, deliverAs: DeliverAs): boolean {
+    const session = this.session(sessionId);
+    if (this.connection !== 'online' || !session || session.status === 'stopped' || session.status === 'reconnecting' || session.readOnly || session.automationId) return false;
+    const requestId = newRequestId();
+    const type = deliverAs === 'steer' ? 'steer' : 'prompt';
+    if (!this.live.send(JSON.stringify({ sessionId, requestId, command: { type, text } }))) return false;
+    this.setOutbox(addPending(this.outbox, { id: requestId, sessionId, text, deliverAs, status: 'sending', at: Date.now() }));
+    setTimeout(() => this.expireSending(requestId), 15_000);
+    return true;
+  }
+
+  dismissMessage(id: string) {
+    this.setOutbox(removePending(this.outbox, id));
+  }
+
+  private setOutbox(next: PendingMessage[]) {
+    if (next === this.outbox) return;
+    this.outbox = next;
+    try { globalThis.sessionStorage?.setItem(OUTBOX_KEY, JSON.stringify(next)); }
+    catch { /* Storage can be full or blocked; the list still works until the tab closes. */ }
+  }
+
+  private expireSending(requestId: string) {
+    if (this.outbox.find(item => item.id === requestId)?.status !== 'sending') return;
+    this.setOutbox(applyDelivery(this.outbox, { requestId, status: 'unconfirmed', message: 'The computer did not answer. Check Activity before sending it again.' }));
+  }
+
+  private isPendingIn(sessionId: string, requestId: string) {
+    return this.outbox.some(item => item.id === requestId && item.sessionId === sessionId);
+  }
+
+  private applyReceipt(receipt: any) {
+    if (typeof receipt?.requestId !== 'string' || !this.isPendingIn(receipt.sessionId, receipt.requestId)) return;
+    if (receipt.delivery) {
+      this.setOutbox(applyDelivery(this.outbox, receipt.delivery));
+      return;
+    }
+    const current = this.outbox.find(item => item.id === receipt.requestId);
+    if (receipt.status === 'rejected') {
+      this.setOutbox(applyDelivery(this.outbox, { requestId: receipt.requestId, status: 'rejected', message: receipt.message }));
+    } else if (current?.status === 'sending') {
+      this.setOutbox(applyDelivery(this.outbox, { requestId: receipt.requestId, status: 'dispatched' }));
+    }
+  }
+
+  private applySubmissions(sessionId: unknown, submissions: unknown) {
+    if (typeof sessionId !== 'string' || !Array.isArray(submissions)) return;
+    let next = this.outbox;
+    for (const submission of submissions) {
+      if (!this.isPendingIn(sessionId, submission?.id)) continue;
+      next = applyDelivery(next, { requestId: submission.id, status: submission.status, message: submission.message });
+    }
+    this.setOutbox(next);
+  }
+
+  private async reconcileOutbox() {
+    const waiting = new Set(this.outbox.filter(item => isWaiting(item.status)).map(item => item.sessionId));
+    await Promise.all([...waiting].map(async sessionId => {
+      try {
+        const receipts = await this.request<Delivery[]>('/api/sessions/' + encodeURIComponent(sessionId) + '/submissions');
+        if (Array.isArray(receipts)) this.setOutbox(reconcile(this.outbox, sessionId, receipts));
+      } catch {
+        // Unreachable for this session: keep waiting and try again on the next connect.
+      }
+    }));
+  }
+
   private applyCommandResult(sessionId: string, result: any) {
     if (!result || typeof result.requestId !== 'string' || (result.status !== 'accepted' && result.status !== 'rejected')) return;
+    if (this.isPendingIn(sessionId, result.requestId)) {
+      if (result.status === 'accepted') this.setOutbox(applyAccepted(this.outbox, result.requestId));
+      else this.setOutbox(applyDelivery(this.outbox, { requestId: result.requestId, status: 'rejected', message: result.message }));
+    }
     if (this.pendingCommands.get(result.requestId)?.sessionId !== sessionId) return;
     this.finishCommand(result.requestId, { status: result.status, message: typeof result.message === 'string' ? result.message.slice(0, 500) : undefined });
   }
