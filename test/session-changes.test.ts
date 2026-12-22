@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sessionChangedPaths } from '../src/session-changes.ts';
+import { keepsLiteralPaths, sessionChangedPaths } from '../src/session-changes.ts';
 
 function tool(id: string, name: string, args: unknown, isError = false) {
   return [
@@ -73,8 +73,27 @@ test('native custom transcript messages and Pi path syntax resolve actual change
     ...tool('external', 'functions.write', { path: '@literal.txt' }),
     ...tool('invalid-url', 'write', { path: 'file:///bad%00path' }),
   ];
-  assert.deepEqual(sessionChangedPaths(entries, cwd), [
+  assert.deepEqual(sessionChangedPaths(entries, cwd, false), [
     resolve(cwd, '../applied.txt'), resolve(cwd, 'native.txt'), resolve(cwd, 'non breaking.txt'),
     file, resolve(cwd, '@literal.txt')
   ]);
+});
+
+test('Pi 1.11 literal names are kept and legacy Pi is still normalized', () => {
+  assert.deepEqual(['1.4.0', '1.10.9', '1.11.0', '2.0.0'].map(keepsLiteralPaths), [false, false, true, true]);
+  const cwd = resolve('project');
+  const entries = [...tool('at', 'write', { path: '@types/foo.ts' }), ...tool('space', 'write', { path: '会議\u3000メモ.md' })];
+  assert.deepEqual(sessionChangedPaths(entries, cwd, true), [resolve(cwd, '@types/foo.ts'), resolve(cwd, '会議\u3000メモ.md')]);
+  assert.deepEqual(sessionChangedPaths(entries, cwd, false), [resolve(cwd, 'types/foo.ts'), resolve(cwd, '会議 メモ.md')]);
+});
+
+test('an edit is attributed to the spelling Pi reports, never to an unrelated file', () => {
+  const cwd = resolve('project');
+  const edit = (id: string, path: string, edited: string) => {
+    const entries = tool(id, 'edit', { path });
+    Object.assign(entries[1].message, { details: { patch: `--- ${edited}\n+++ ${edited}\n@@ -1 +1 @@\n-a\n+b\n` } });
+    return entries;
+  };
+  const entries = [...edit('curly', "it's.txt", 'it\u2019s.txt'), ...edit('foreign', 'asked.txt', 'other.txt')];
+  assert.deepEqual(sessionChangedPaths(entries, cwd, true), [resolve(cwd, 'it\u2019s.txt'), resolve(cwd, 'asked.txt')]);
 });
