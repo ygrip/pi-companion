@@ -15,8 +15,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
       - id: version
@@ -34,8 +34,8 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
@@ -43,7 +43,7 @@ jobs:
       - run: npm run check
       - run: npm run test:extension
       - run: npm run ui:build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: companion-web-ui
           path: server/web-dist
@@ -60,22 +60,14 @@ jobs:
             target: x86_64-unknown-linux-gnu
             artifact: pi-companion-server-linux-x86_64
             binary: pi-companion-server
-          - os: macos-15
-            target: aarch64-apple-darwin
-            artifact: pi-companion-server-darwin-arm64
-            binary: pi-companion-server
-          - os: macos-15
-            target: x86_64-apple-darwin
-            artifact: pi-companion-server-darwin-x86_64
-            binary: pi-companion-server
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact: pi-companion-server-windows-x86_64
             binary: pi-companion-server.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: companion-web-ui
           path: server/web-dist
@@ -86,7 +78,7 @@ jobs:
         with:
           workspaces: server
           key: ${{ matrix.target }}
-      - run: cargo build --release --manifest-path server/Cargo.toml --target ${{ matrix.target }}
+      - run: cargo build --release --manifest-path server/Cargo.toml --locked --target ${{ matrix.target }}
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash
@@ -103,12 +95,58 @@ jobs:
           Copy-Item "server/target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/pi-companion-server.exe"
           Copy-Item LICENSE, LICENSE-MIT, LICENSING.md, TRADEMARKS.md dist/
           Compress-Archive -Path "dist/*" -DestinationPath "${{ matrix.artifact }}.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: |
             ${{ matrix.artifact }}.tar.gz
             ${{ matrix.artifact }}.zip
+          if-no-files-found: error
+
+  # Both Darwin targets can be linked by the Apple SDK on one ARM64 runner.
+  # Preserve the two architecture-specific download names expected by the extension.
+  rust-macos:
+    needs: [validate, test]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: companion-web-ui
+          path: server/web-dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          key: darwin-arm64-x86_64
+      - name: Build and package both macOS targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in arm64 x86_64; do
+            case "$arch" in
+              arm64) target=aarch64-apple-darwin ;;
+              x86_64) target=x86_64-apple-darwin ;;
+            esac
+            cargo build --release --manifest-path server/Cargo.toml --locked --target "$target"
+            binary="server/target/$target/release/pi-companion-server"
+            test "$(lipo -archs "$binary")" = "$arch"
+            mkdir -p "dist/$arch"
+            cp "$binary" "dist/$arch/pi-companion-server"
+            cp LICENSE LICENSE-MIT LICENSING.md TRADEMARKS.md "dist/$arch/"
+            tar -C "dist/$arch" -czf "pi-companion-server-darwin-$arch.tar.gz" pi-companion-server LICENSE LICENSE-MIT LICENSING.md TRADEMARKS.md
+          done
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pi-companion-server-darwin-arm64
+          path: pi-companion-server-darwin-arm64.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pi-companion-server-darwin-x86_64
+          path: pi-companion-server-darwin-x86_64.tar.gz
           if-no-files-found: error
 
   # Publish to npm only after the GitHub release exists, so the extension's first-run
@@ -120,8 +158,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -130,17 +168,27 @@ jobs:
         run: npm publish --access public --provenance
 
   release:
-    needs: [validate, rust]
+    needs: [validate, rust, rust-macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: pi-companion-server-*
           merge-multiple: true
           path: dist
       - name: Checksums
         working-directory: dist
-        run: sha256sum * > SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          for archive in \
+            pi-companion-server-linux-x86_64.tar.gz \
+            pi-companion-server-windows-x86_64.zip \
+            pi-companion-server-darwin-arm64.tar.gz \
+            pi-companion-server-darwin-x86_64.tar.gz; do
+            test -s "$archive"
+          done
+          sha256sum *.tar.gz *.zip > SHA256SUMS
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
