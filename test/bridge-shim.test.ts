@@ -21,6 +21,7 @@ function browser() {
   window.fetch = function (input: unknown) { sent.push({ api: 'fetch', url: input instanceof FakeRequest ? input.url : String(input) }); return Promise.resolve(); };
   class FakeXhr { open(_method: string, url: string) { sent.push({ api: 'xhr', url: String(url) }); } }
   window.XMLHttpRequest = FakeXhr;
+  window.WebSocket = class { constructor(url: string) { sent.push({ api: 'WebSocket', url: String(url) }); } };
   for (const name of ['EventSource', 'Worker', 'SharedWorker']) {
     window[name] = class { constructor(url: string) { sent.push({ api: name, url: String(url) }); } };
   }
@@ -91,10 +92,24 @@ for (const input of UNCHANGED) {
   });
 }
 
-test('shim does not wrap WebSocket, which the bridge does not proxy', () => {
-  assert.doesNotMatch(template, /wrapConstructor\('WebSocket'\)/);
-  assert.match(template, /WebSockets are not proxied/);
-});
+const TUNNEL = 'wss://companion.example' + PREFIX;
+const SOCKETS = [
+  ['wss://companion.example/events/one', TUNNEL + '/events/one'],
+  ['/events/one?x=1', TUNNEL + '/events/one?x=1'],
+  ['ws://localhost:3000/hmr', TUNNEL + '/hmr'],
+  ['ws://127.0.0.1:3000/hmr', TUNNEL + '/hmr'],
+  [TUNNEL + '/hmr', TUNNEL + '/hmr'],
+  ['ws://localhost:4000/hmr', 'ws://localhost:4000/hmr'],
+  ['wss://example.com/hmr', 'wss://example.com/hmr']
+] as const;
+
+for (const [input, expected] of SOCKETS) {
+  test(`shim opens ${input} as ${expected}`, () => {
+    const { window, sent } = browser();
+    new (window.WebSocket as new (url: string) => unknown)(input);
+    assert.deepEqual(sent, [{ api: 'WebSocket', url: expected }]);
+  });
+}
 
 test('workers are not wrapped: an opaque-origin frame cannot start one from a bridge URL', () => {
   const { window, sent } = browser();

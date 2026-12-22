@@ -11,6 +11,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { checkAutomationWorkspace } from './check-automation-workspace.mjs';
 import { changesFixture, checkChanges } from './check-changes.mjs';
+import { checkConversation } from './check-conversation.mjs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -299,7 +300,6 @@ try {
     await page.locator('#prompt').press('Tab');
     if (await page.locator('#prompt').inputValue() !== '/review ') throw new Error('Slash selection failed');
     await page.locator('#prompt').fill('');
-    await page.locator('summary[aria-label="Session options"]').click();
     await checkChanges(page, shot, false, billing);
     await context.close();
   }
@@ -319,6 +319,7 @@ try {
     await page.locator('summary[aria-label="Session options"]').click();
     await sleep(300);
     await shot(page, 'session-menu');
+    await page.keyboard.press('Escape');
     await checkChanges(page, shot, true, billing);
 
     await page.goto(BASE + '/sessions/demo-billing');
@@ -355,6 +356,7 @@ try {
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(BASE + '/sessions/demo-mobile'); await settle(page);
+    await checkConversation(browser, open, bridge, BASE, sessions.billing);
     // Connection recovery: stop the daemon underneath the open page.
     daemon.kill();
     await sleep(2500);

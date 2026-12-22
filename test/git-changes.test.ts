@@ -271,7 +271,7 @@ test('space-bearing checkout and literal binary/mode-only filenames remain selec
 }));
 
 test('Changes refreshes on open and distinguishes active session lineage from explicit worktree review', () => {
-  const page = readFileSync(new URL('../ui/src/routes/sessions/[id]/+page.svelte', import.meta.url), 'utf8');
+  const page = readFileSync(new URL('../ui/src/lib/chat/Conversation.svelte', import.meta.url), 'utf8');
   const store = readFileSync(new URL('../ui/src/lib/companion.svelte.ts', import.meta.url), 'utf8');
   const bridge = readFileSync(new URL('../src/bridge.ts', import.meta.url), 'utf8');
   const changes = readFileSync(new URL('../ui/src/lib/changes/Changes.svelte', import.meta.url), 'utf8');

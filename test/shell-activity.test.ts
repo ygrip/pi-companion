@@ -43,7 +43,8 @@ test('labels are one human line describing the command, never the raw script', (
   assert.ok(shellSummary('x'.repeat(500)).length <= 90);
 });
 test('session feed separates user messages and hides raw shell scripts behind a summary', () => {
-  const source = readFileSync(new URL('../ui/src/routes/sessions/[id]/+page.svelte', import.meta.url), 'utf8');
+  const source = ['Transcript.svelte', 'Tool.svelte', 'SessionHeader.svelte', 'WorkDialogs.svelte', 'work-dialogs.svelte.ts']
+    .map(name => readFileSync(new URL(`../ui/src/lib/chat/${name}`, import.meta.url), 'utf8')).join('\n');
   assert.match(source, /class="speaker">You/);
   assert.match(source, /class="user-message"/);
   assert.match(source, /\.line\.user\s*\{[^}]*border-left: 4px/s);
@@ -57,13 +58,13 @@ test('session feed separates user messages and hides raw shell scripts behind a 
   assert.match(source, /aria-haspopup="dialog"/);
   assert.match(source, /<dialog class="background-popup background-list"[^>]*aria-labelledby="background-title"/);
   assert.match(source, /backgroundDialog\?\.showModal\(\)/);
-  assert.match(source, /onclose=\{closeBackground\}/);
+  assert.match(source, /onclose=\{state\.closeBackground\}/);
   assert.match(source, /elapsedTime\(item\.startedAt, backgroundNow\)/);
   assert.match(source, /backgroundTab = \$state<'active' \| 'stopped'>\('active'\)/);
   assert.match(source, /aria-label="Filter background work by status"/);
   assert.match(source, /aria-pressed=\{backgroundTab === 'active'\}/);
   assert.match(source, /aria-pressed=\{backgroundTab === 'stopped'\}/);
-  assert.match(source, /onclick=\{\(\) => openBackgroundDetail\(item\)\}/);
+  assert.match(source, /onclick=\{\(\) => state\.openBackgroundDetail\(item\)\}/);
   assert.match(source, /<dialog class="background-popup background-detail"[^>]*aria-labelledby="background-detail-title"/);
   assert.match(source, /backgroundDetailDialog\?\.showModal\(\)/);
   assert.match(source, /<pre>\{selectedBackgroundItem\.output\}<\/pre>/);
@@ -73,7 +74,7 @@ test('session feed separates user messages and hides raw shell scripts behind a 
   assert.match(source, /aria-label="Close background work"/);
 });
 test('thinking renders markdown with a live animated state', () => {
-  const source = readFileSync(new URL('../ui/src/routes/sessions/[id]/+page.svelte', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../ui/src/lib/chat/Transcript.svelte', import.meta.url), 'utf8');
   assert.match(source, /class="md thought-body"[^>]*>\{@html renderMarkdown\(entry\.body\)\}/);
   assert.match(source, /class="thought-label shimmer"/);
   assert.match(source, /@keyframes shimmer/);

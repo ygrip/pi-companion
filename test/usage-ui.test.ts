@@ -234,7 +234,7 @@ test('Settings usage tabs expose linked panels, keyboard support and a labeled s
   assert.match(settings, /providerSnapshots\(companion.sessions, companion.usageSnapshots\)/);
   assert.match(settings, /\.settings-panel\[hidden\] \{ display: none; \}/);
   assert.match(settings, /clearInterval\(timer\)/);
-  const detail = readFileSync(new URL('../ui/src/routes/sessions/[id]/+page.svelte', import.meta.url), 'utf8');
-  assert.match(detail, /Context\{ended/);
+  const detail = readFileSync(new URL('../ui/src/lib/chat/SessionHeader.svelte', import.meta.url), 'utf8');
+  assert.match(detail, /Context\{#if ended\} \(last report\)/);
   assert.match(detail, /<dt>Estimated cost<\/dt><dd[^>]*>\{estimatedCost\(session.telemetry\?\.cost\)\}/);
 });
