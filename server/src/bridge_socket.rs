@@ -10,7 +10,7 @@ use axum::{
 };
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{OwnedSemaphorePermit, broadcast, broadcast::error::TryRecvError, watch};
 
 use crate::{ApiResult, AppState};
 use super::{Endpoint, UPSTREAM_TIMEOUT, until_lease_expired, until_revoked};
@@ -45,12 +45,54 @@ fn upstream_request(endpoint: &Endpoint, headers: &HeaderMap, path: &str) -> Api
     builder.body(Body::empty()).map_err(|_| invalid())
 }
 
+/// Everything that ends a tunnel: its link being revoked or lapsing, or the daemon stopping.
+struct Cancellation {
+    revoked: watch::Receiver<bool>,
+    lease_deadline: watch::Receiver<tokio::time::Instant>,
+    shutdown: broadcast::Receiver<()>,
+}
+
+impl Cancellation {
+    fn watch(state: &AppState, endpoint: &Endpoint) -> Self {
+        Self {
+            revoked: endpoint.revoked.subscribe(),
+            lease_deadline: endpoint.lease_deadline.subscribe(),
+            shutdown: state.shutdown_tx.subscribe(),
+        }
+    }
+
+    fn has_happened(&mut self) -> bool {
+        *self.revoked.borrow()
+            || tokio::time::Instant::now() >= *self.lease_deadline.borrow()
+            || !matches!(self.shutdown.try_recv(), Err(TryRecvError::Empty))
+    }
+
+    async fn happened(&mut self) {
+        tokio::select! {
+            _ = until_revoked(&mut self.revoked) => {}
+            _ = until_lease_expired(&mut self.lease_deadline) => {}
+            _ = self.shutdown.recv() => {}
+        }
+    }
+}
+
+fn link_ended() -> (StatusCode, String) {
+    (StatusCode::NOT_FOUND, "This bridge link has expired. Open it again from the session.".to_string())
+}
+
 pub async fn tunnel(state: &AppState, endpoint: Endpoint, mut request: Request<Body>, path: &str) -> ApiResult<Response> {
     let permit = state.bridge_socket_permits.clone().try_acquire_owned()
         .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "Too many bridged connections are open. Close another preview.".to_string()))?;
     let unreachable = || (StatusCode::BAD_GATEWAY, format!("Could not reach {}. Is the server still running?", endpoint.origin));
     let upstream = upstream_request(&endpoint, request.headers(), path)?;
-    let mut answer = tokio::time::timeout(UPSTREAM_TIMEOUT, state.bridge_client.request(upstream)).await
+    let mut cancellation = Cancellation::watch(state, &endpoint);
+    let handshake = tokio::time::timeout(UPSTREAM_TIMEOUT, state.bridge_client.request(upstream));
+    let answered = tokio::select! {
+        biased;
+        _ = cancellation.happened() => return Err(link_ended()),
+        answered = handshake => answered,
+    };
+    let mut answer = answered
         .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, format!("{} did not answer in time.", endpoint.origin)))?
         .map_err(|_| unreachable())?;
     if answer.status() != StatusCode::SWITCHING_PROTOCOLS {
@@ -69,21 +111,22 @@ pub async fn tunnel(state: &AppState, endpoint: Endpoint, mut request: Request<B
     let response = response.body(Body::empty()).map_err(|_| unreachable())?;
     let browser = hyper::upgrade::on(&mut request);
     let server = hyper::upgrade::on(&mut answer);
-    tokio::spawn(relay(endpoint, browser, server, permit));
+    // The upstream may have answered just as the link ended.
+    if cancellation.has_happened() {
+        return Err(link_ended());
+    }
+    tokio::spawn(relay(cancellation, browser, server, permit));
     Ok(response)
 }
 
-async fn relay(endpoint: Endpoint, browser: OnUpgrade, server: OnUpgrade, permit: OwnedSemaphorePermit) {
+async fn relay(mut cancellation: Cancellation, browser: OnUpgrade, server: OnUpgrade, permit: OwnedSemaphorePermit) {
     let _permit = permit;
-    let mut revoked = endpoint.revoked.subscribe();
-    let mut lease_deadline = endpoint.lease_deadline.subscribe();
     let copy = async {
         let (Ok(browser), Ok(server)) = tokio::join!(browser, server) else { return };
         let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(browser), &mut TokioIo::new(server)).await;
     };
     tokio::select! {
-        _ = until_revoked(&mut revoked) => {}
-        _ = until_lease_expired(&mut lease_deadline) => {}
+        _ = cancellation.happened() => {}
         _ = copy => {}
     }
 }

@@ -1011,7 +1011,69 @@ async fn a_bridged_page_can_open_websockets_that_end_with_the_link() {
     assert_eq!(echoed.as_str(), format!("hello host=127.0.0.1:{} origin={origin} cookie=none", server.port()));
     assert!(ws_connect(daemon, "/bridge/nope/events/one", Some("null"), None).await.is_err());
 
+    let mut surviving = ws_connect(daemon, &format!("{prefix}/events/two"), Some("null"), None).await.unwrap();
+    state.shutdown_tx.send(()).unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(2), surviving.next()).await.expect("the tunnel closes when the daemon stops");
+    assert!(!matches!(stopped, Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))));
+
     state.bridge.lock().await.revoke_session("socket");
     let closed = tokio::time::timeout(Duration::from_secs(2), socket.next()).await.expect("the tunnel closes on revocation");
     assert!(!matches!(closed, Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))));
+}
+
+enum LinkEnd {
+    Revoked,
+    LeaseExpired,
+    DaemonShutdown,
+}
+
+/// A WebSocket upstream that receives the handshake and never answers it.
+async fn silent_socket_upstream(started: std::sync::Arc<tokio::sync::Notify>) -> SocketAddr {
+    let app = Router::new().route("/events", route_get(move || {
+        let started = started.clone();
+        async move {
+            started.notify_one();
+            std::future::pending::<String>().await
+        }
+    }));
+    serve(app).await
+}
+
+#[tokio::test]
+async fn a_websocket_handshake_is_cancelled_when_its_link_ends() {
+    for end in [LinkEnd::Revoked, LinkEnd::LeaseExpired, LinkEnd::DaemonShutdown] {
+        let Workspace { state, cwd, .. } = workspace("handshake", false).await;
+        let daemon = serve(local_router(state.clone())).await;
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let server = silent_socket_upstream(started.clone()).await;
+        let origin = format!("http://127.0.0.1:{}", server.port());
+        agent_says(&state, "handshake", &format!("Review at {origin}/")).await;
+        let open = bridge_post(None, None, "/api/sessions/handshake/bridge/endpoint", json!({ "url": format!("{origin}/") }));
+        let (status, _, body) = send(&local_router(state.clone()), open).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let prefix = serde_json::from_str::<Value>(&body).unwrap()["path"].as_str().unwrap().trim_end_matches('/').to_string();
+
+        // Leave the lease less time than the upstream timeout, so expiry is what ends the wait.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(bridge::ENDPOINT_LEASE_SECS - 10)).await;
+        tokio::time::resume();
+        let path = format!("{prefix}/events");
+        let connecting = tokio::spawn(async move { ws_connect(daemon, &path, Some("null"), None).await.map(|_| ()) });
+        started.notified().await;
+        match end {
+            LinkEnd::Revoked => state.bridge.lock().await.revoke_session("handshake"),
+            LinkEnd::LeaseExpired => {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(11)).await;
+                tokio::time::resume();
+            }
+            LinkEnd::DaemonShutdown => {
+                state.shutdown_tx.send(()).unwrap();
+            }
+        }
+        let refused = tokio::time::timeout(Duration::from_secs(2), connecting).await
+            .expect("the handshake stops waiting").unwrap();
+        assert!(refused.is_err());
+        let _ = fs::remove_dir_all(cwd.parent().unwrap()).await;
+    }
 }
