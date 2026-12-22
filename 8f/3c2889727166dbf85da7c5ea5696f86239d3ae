@@ -1,0 +1,35 @@
+src/git-changes.ts
+  3e7f8f7a31a2d759 150,192,256
+ui/src/lib/changes/review.ts
+  3e7f8f7a31a2d759 87
+src/protocol.ts
+  3e7f8f7a31a2d759 142
+test/git-changes.test.ts
+  3e7f8f7a31a2d759 2,390-430
+ui/src/lib/companion.svelte.ts
+  3e7f8f7a31a2d759 500
+src/git-status.ts
+  3e7f8f7a31a2d759 5,83-87,90,92-93,101-102
+ui/src/lib/types.ts
+  3e7f8f7a31a2d759 55-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.23",
+  "base_commit_sha": "8f3c2889727166dbf85da7c5ea5696f86239d3ae",
+  "prompts": {
+    "3e7f8f7a31a2d759": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d61e444f-45fc-44a3-946f-abe8062475aa",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "ygrip <yunaz.gilang@gmail.com>",
+      "messages": [],
+      "total_additions": 61,
+      "total_deletions": 7,
+      "accepted_lines": 61,
+      "overriden_lines": 0
+    }
+  }
+}
