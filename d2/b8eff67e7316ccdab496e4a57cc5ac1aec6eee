@@ -1,0 +1,25 @@
+src/native-queue.ts
+  3e7f8f7a31a2d759 44-48,50-52
+test/pi-native-submissions.test.ts
+  3e7f8f7a31a2d759 184,193-203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.23",
+  "base_commit_sha": "d2b8eff67e7316ccdab496e4a57cc5ac1aec6eee",
+  "prompts": {
+    "3e7f8f7a31a2d759": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d61e444f-45fc-44a3-946f-abe8062475aa",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "ygrip <yunaz.gilang@gmail.com>",
+      "messages": [],
+      "total_additions": 21,
+      "total_deletions": 19,
+      "accepted_lines": 21,
+      "overriden_lines": 0
+    }
+  }
+}
