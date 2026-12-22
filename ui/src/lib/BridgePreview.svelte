@@ -135,7 +135,7 @@
         {:else}
           <h3>Open this local server through Companion?</h3>
           <code class="bridge-address">{subject}</code>
-          <p>While it is open, Companion relays this device’s requests to that server on the computer running Pi. Only localhost servers the agent mentioned can be opened. Pages run sandboxed; cookies and WebSockets are not relayed. Closing this window ends the link.</p>
+          <p>While it is open, Companion relays this device’s requests to that server on the computer running Pi. Only localhost servers the agent mentioned can be opened. Pages run sandboxed; cookies are not relayed. Closing this window ends the link.</p>
         {/if}
         {#if error}<p class="bridge-error" role="alert"><Icon name="alert" size={16} />{error}</p>{/if}
       </div>

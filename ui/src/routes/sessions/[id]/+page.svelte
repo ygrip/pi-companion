@@ -4,6 +4,8 @@
   import { beforeNavigate } from '$app/navigation';
   import ArtifactPreview from '#lib/ArtifactPreview.svelte';
   import BridgePreview from '#lib/BridgePreview.svelte';
+  import LocalLinks from '#lib/LocalLinks.svelte';
+  import { localLinks } from '#lib/local-links.ts';
   import { previewLinks } from '#lib/artifact-links.ts';
   import { isBridgeTarget, type PreviewTarget } from '#lib/artifact-preview.ts';
   import AskSheet from '#lib/AskSheet.svelte';
@@ -165,6 +167,7 @@
   const uploadBlocked = $derived(companion.connection === 'disconnected' || companion.connection === 'revoked');
   const asks = $derived(companion.asks[id] ?? []);
   const files = $derived(companion.files[id] ?? []);
+  const serverLinks = $derived(localLinks(feed));
   let preview = $state<PreviewTarget | null>(null);
   const showPreview = (target: PreviewTarget) => { preview = target; };
   const previewError = (message: string) => toasts.show(message, 'error', 7000);
@@ -823,6 +826,7 @@
       <div class="body" id="panel" role="region" aria-label={tab === 'activity' ? 'Session activity' : tab === 'files' ? 'Shared files' : 'Changes'}>
         {#if tab === 'activity'}
           <div class="term">
+            <LocalLinks links={serverLinks} onopen={(url) => showPreview({ kind: 'bridge-endpoint', sessionId: id, url })} />
             <!-- Scrollable region must be keyboard-focusable (WCAG 2.1.1). -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
             <div class="feed scroll" bind:this={feedEl} use:previewLinks={{ sessionId: id, files, loadFiles: previewFileList, onpreview: showPreview, onerror: previewError }} onscroll={onFeedScroll} tabindex="0" aria-label="Session activity">
