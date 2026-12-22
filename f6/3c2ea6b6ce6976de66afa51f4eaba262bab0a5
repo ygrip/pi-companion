@@ -1,0 +1,57 @@
+test/git-changes.test.ts
+  3e7f8f7a31a2d759 2,372-430
+server/src/submission_ids.rs
+  3e7f8f7a31a2d759 1-45
+src/git-status.ts
+  3e7f8f7a31a2d759 5,83-87,90,92-93,101-102
+ui/src/lib/changes/review.ts
+  3e7f8f7a31a2d759 87
+test/pi-native-submissions.test.ts
+  3e7f8f7a31a2d759 3-6,43,49-54,59,62-64,182-203,205-232
+ui/src/lib/companion.svelte.ts
+  3e7f8f7a31a2d759 491,500
+ui/src/lib/types.ts
+  3e7f8f7a31a2d759 55-56
+server/src/receipts.rs
+  3e7f8f7a31a2d759 8-9,15-16,27-28,81,95-98,100,112-129,131,133,137,139,193,212-213,215-217,227
+server/src/main.rs
+  3e7f8f7a31a2d759 2,4,91,132,1169,1195,1197,1230,1264-1265,1272,1330-1332,1336-1338,1372,1379-1386,1478-1482,1529
+src/git-changes.ts
+  3e7f8f7a31a2d759 3,117-118,150,192,256
+server/src/bridge_socket.rs
+  3e7f8f7a31a2d759 13,48-82,88-95,114-118,122,129
+src/protocol.ts
+  3e7f8f7a31a2d759 142
+server/src/bridge_tests.rs
+  3e7f8f7a31a2d759 1014-1018,1023-1079
+server/src/receipts_tests.rs
+  3e7f8f7a31a2d759 26,33-34,37,41,52-133,135-144
+test/workspace-runtime.test.ts
+  3e7f8f7a31a2d759 109-110,247-248
+server/src/diff_routes.rs
+  3e7f8f7a31a2d759 1-78
+src/native-queue.ts
+  3e7f8f7a31a2d759 1-66
+src/bridge.ts
+  3e7f8f7a31a2d759 19-25,59-61,563-566,570-579,584,586-592,614-616,650
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.23",
+  "base_commit_sha": "f63c2ea6b6ce6976de66afa51f4eaba262bab0a5",
+  "prompts": {
+    "3e7f8f7a31a2d759": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d61e444f-45fc-44a3-946f-abe8062475aa",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "ygrip <yunaz.gilang@gmail.com>",
+      "messages": [],
+      "total_additions": 113,
+      "total_deletions": 8,
+      "accepted_lines": 660,
+      "overriden_lines": 0
+    }
+  }
+}
