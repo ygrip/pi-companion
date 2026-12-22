@@ -52,6 +52,8 @@ export type Diff = {
   loading?: boolean;
   head?: string;
   baseline?: GitBaseline;
+  /** Fingerprint of HEAD, index and files when this part was read. */
+  revision?: string;
   stale?: boolean;
   committed?: boolean;
   previousBranch?: string;

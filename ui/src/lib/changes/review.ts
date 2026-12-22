@@ -84,6 +84,7 @@ function comparisonRows(results: Results, committed: boolean) {
 
 function changedBetweenReads(diff: Diff, latest: Diff) {
   if (diff.head !== latest.head || diff.branch !== latest.branch) return true;
+  if (diff.revision !== latest.revision) return true;
   const before = diff.worktrees?.find(tree => tree.path === diff.worktree);
   const after = latest.worktrees?.find(tree => tree.path === latest.worktree);
   if (!before || !after) return false;

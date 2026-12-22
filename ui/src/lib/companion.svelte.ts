@@ -497,6 +497,7 @@ class Companion {
       this.diffs = { ...this.diffs, [sessionId]: { staged: Boolean(inner.staged), text: inner.diff ?? '', at: Date.now(), error,
         worktree, branch, previousBranch: this.previousBranch(sessionId, worktree, branch),
         head: typeof inner.head === 'string' ? inner.head : undefined,
+        revision: typeof inner.revision === 'string' ? inner.revision : undefined,
         baseline: inner.baseline && typeof inner.baseline === 'object' ? inner.baseline : undefined,
         stale: inner.stale === true, committed: inner.committed === true,
         worktrees: Array.isArray(inner.worktrees) ? inner.worktrees : previous?.worktrees,

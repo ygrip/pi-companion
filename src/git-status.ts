@@ -2,6 +2,7 @@
 import { lstat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { gitLine, type GitRunner } from './git-run.ts';
+import { createHash } from 'node:crypto';
 import type { GitBaseline } from './protocol.js';
 
 export type StatusEntry = { path: string; oldPath?: string; staged: boolean; unstaged: boolean; untracked: boolean };
@@ -79,11 +80,17 @@ export async function readBaseline(git: GitRunner, checkout: string, branch: str
   return { ref, base, ahead, commits };
 }
 
+/** Staged blob ids, so index-only changes are seen even when porcelain status stays the same. */
+function readIndex(git: GitRunner, checkout: string) {
+  return git(checkout, ['diff', '--cached', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z']);
+}
+
 /** Changes whenever HEAD, the index or a listed file changes. */
 export async function checkoutRevision(git: GitRunner, checkout: string) {
-  const [head, status] = await Promise.all([
+  const [head, status, index] = await Promise.all([
     optionalLine(git, checkout, ['rev-parse', '--verify', '--quiet', 'HEAD']),
-    readStatus(git, checkout)
+    readStatus(git, checkout),
+    readIndex(git, checkout)
   ]);
   const files = await Promise.all(statusEntries(status).slice(0, 2000).map(async entry => {
     try {
@@ -91,5 +98,6 @@ export async function checkoutRevision(git: GitRunner, checkout: string) {
       return `${stat.mtimeMs}:${stat.size}`;
     } catch { return 'missing'; }
   }));
-  return { head, status, token: [head, status, ...files].join('\n') };
+  const token = [head, status, index, ...files].join('\n');
+  return { head, status, token, revision: createHash('sha256').update(token).digest('hex') };
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -386,4 +386,45 @@ test('a credential file changed after the listing never reaches the patch', () =
   const changes = await readGitChanges(repo, false, undefined, undefined, { createRunner });
   assert.match(changes.diff, /notes\.txt/);
   assert.doesNotMatch(changes.diff, /leaked-value/);
+}));
+
+test('an index-only change gives the staged and unstaged parts a new revision, also in a linked worktree', () => repository(async (repo, directory) => {
+  const linked = join(directory, 'linked');
+  await git(repo, 'worktree', 'add', '-q', '-b', 'linked', linked);
+  for (const checkout of [repo, linked]) {
+    const tracked = join(checkout, 'tracked.txt');
+    await writeFile(tracked, 'first staged\n');
+    await git(checkout, 'add', 'tracked.txt');
+    await writeFile(tracked, 'working copy\n');
+    const unstaged = await readGitChanges(checkout, false);
+    const staged = await readGitChanges(checkout, true);
+    assert.equal(staged.revision, unstaged.revision);
+
+    // Stage other content without touching the working file: the status stays "MM".
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: checkout, input: 'second staged\n' }).toString().trim();
+    await git(checkout, 'update-index', '--cacheinfo', `100644,${blob},tracked.txt`);
+    const restaged = await readGitChanges(checkout, true);
+    assert.notEqual(restaged.revision, unstaged.revision);
+    assert.match(restaged.diff, /second staged/);
+  }
+}));
+
+test('an index change during a read is reported as stale', () => repository(async repo => {
+  await writeFile(join(repo, 'tracked.txt'), 'staged\n');
+  await git(repo, 'add', 'tracked.txt');
+  await writeFile(join(repo, 'tracked.txt'), 'working copy\n');
+  let version = 0;
+  const createRunner: typeof createGitRunner = (deadline, signal) => {
+    const run = createGitRunner(deadline, signal);
+    return async (cwd, args) => {
+      if (args[0] === 'diff' && args.includes('--src-prefix=a/')) {
+        version += 1;
+        const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd, input: `version ${version}\n` }).toString().trim();
+        await git(cwd, 'update-index', '--cacheinfo', `100644,${blob},tracked.txt`);
+      }
+      return run(cwd, args);
+    };
+  };
+  const changes = await readGitChanges(repo, true, undefined, undefined, { createRunner });
+  assert.equal(changes.stale, true);
 }));

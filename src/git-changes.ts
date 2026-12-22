@@ -147,7 +147,7 @@ async function appendNewFiles(checkout: string, shown: StatusEntry[], patch: Pat
   if (untracked.length > MAX_NEW_PREVIEWS) patch.warnings.push(`Showing previews for the first ${MAX_NEW_PREVIEWS} of ${untracked.length} new files.`);
 }
 
-type Snapshot = Patch & { files: ChangedEntry[]; baseline: GitBaseline; head: string; entries: StatusEntry[]; stale: boolean };
+type Snapshot = Patch & { files: ChangedEntry[]; baseline: GitBaseline; head: string; revision: string; entries: StatusEntry[]; stale: boolean };
 
 type SnapshotRequest = { record: WorktreeRecord; staged: boolean; scoped: boolean; filter: Filter; attributed?: Set<string>; options: ReadOptions };
 
@@ -189,7 +189,7 @@ async function readSnapshot(git: GitRunner, request: SnapshotRequest): Promise<S
   if (!staged && !options.committed) await appendNewFiles(record.path, shown, patch, options.reveal);
   const after = await checkoutRevision(git, record.path);
   const files = shown.map(entry => changedEntry(request, entry, patch.omitted));
-  return { ...patch, files, baseline, head: before.head, entries, stale: before.token !== after.token };
+  return { ...patch, files, baseline, head: before.head, revision: before.revision, entries, stale: before.token !== after.token };
 }
 
 async function probeSiblings(records: WorktreeRecord[], selected: GitWorktree, commonDir: string, filter: Filter, options: ReadOptions, deadline: number) {
@@ -253,6 +253,7 @@ export async function readGitChanges(cwd: string, staged: boolean, requestedWork
 
   const changes: GitChanges = {
     diff: snapshot.diff, files: snapshot.files, worktree: record.path, branch: record.branch, head: snapshot.head,
+    revision: snapshot.revision,
     baseline: snapshot.baseline, worktrees, warnings
   };
   if (scope) changes.scope = 'session';

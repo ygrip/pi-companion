@@ -139,7 +139,7 @@ export type ChangedEntry = {
 export type GitBaseline =
   | { ref: string; base: string; ahead: number; commits: { oid: string; subject: string }[] }
   | { missing: string };
-export type GitChanges = { scope?: 'session'; diff: string; files: ChangedEntry[]; worktree: string; branch: string; worktrees: GitWorktree[]; warnings: string[]; head?: string; baseline?: GitBaseline; stale?: boolean; committed?: boolean };
+export type GitChanges = { scope?: 'session'; diff: string; files: ChangedEntry[]; worktree: string; branch: string; worktrees: GitWorktree[]; warnings: string[]; head?: string; revision?: string; baseline?: GitBaseline; stale?: boolean; committed?: boolean };
 
 export type BrowserCommand =
   | { type: "popup_input"; popupId: string; data: string }
