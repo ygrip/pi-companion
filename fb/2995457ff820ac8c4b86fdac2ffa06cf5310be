@@ -1,0 +1,27 @@
+server/src/receipts.rs
+  3e7f8f7a31a2d759 13-14,91-93,107-123
+server/src/main.rs
+  3e7f8f7a31a2d759 1457-1461
+server/src/receipts_tests.rs
+  3e7f8f7a31a2d759 52-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.23",
+  "base_commit_sha": "fb2995457ff820ac8c4b86fdac2ffa06cf5310be",
+  "prompts": {
+    "3e7f8f7a31a2d759": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d61e444f-45fc-44a3-946f-abe8062475aa",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "ygrip <yunaz.gilang@gmail.com>",
+      "messages": [],
+      "total_additions": 318,
+      "total_deletions": 33,
+      "accepted_lines": 315,
+      "overriden_lines": 0
+    }
+  }
+}
