@@ -63,7 +63,26 @@ export type BackgroundWork = { shells: BackgroundWorkItem[]; agents: BackgroundW
 
 export type SessionTask = { id: string; title: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string; details?: string; parentId?: string };
 
+export type DeliverAs = 'steer' | 'followUp';
+
+/**
+ * `dispatched`: handed to Pi, not yet confirmed. `queued`: waiting in Pi's native queue.
+ * `observed`: Pi took the message. `unconfirmed`: the outcome cannot be known.
+ */
+export type SubmissionStatus = 'dispatched' | 'queued' | 'observed' | 'rejected' | 'cancelled' | 'unconfirmed';
+
+export type Submission = {
+  id: string;
+  text: string;
+  deliverAs: DeliverAs;
+  status: SubmissionStatus;
+  message?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type SessionSnapshot = {
+  submissions?: Submission[];
   tasks?: SessionTask[];
   backgroundWork?: BackgroundWork;
   popups?: TerminalPopup[];

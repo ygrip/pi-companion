@@ -8,10 +8,11 @@ import { PopupRelay } from "./popup.js";
 import { BackgroundWorkTracker } from "./background-work.js";
 import { gitChangesError, readGitChanges } from "./git-changes.js";
 import { nativeCommands, splitSlash } from "./remote-commands.ts";
+import { runAsSubmission, SubmissionTracker, type InputObservation } from "./submissions.ts";
 import { sessionChangedPaths } from "./session-changes.js";
 import { normalizeTasks, sessionTasks } from "./session-tasks.js";
 import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY } from "./title.js";
-import type { AskAnswers, AskRequest, BridgeMessage, ServerMessage, SessionSnapshot, SessionTask, TempFile } from "./protocol.js";
+import type { AskAnswers, AskRequest, BridgeMessage, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile } from "./protocol.js";
 
 export class CompanionBridge implements AskChannel {
   private pendingPrompt?: string;
@@ -45,7 +46,7 @@ export class CompanionBridge implements AskChannel {
   private lastWarning = "";
   private tempFiles: TempFile[] = [];
   private asks = new Map<string, { request: AskRequest; settle: (answers: AskAnswers | null | undefined) => void }>();
-  private pendingSubmission?: { requestId: string; text: string; timer: ReturnType<typeof setTimeout> };
+  private readonly submissions = new SubmissionTracker(submission => this.publishSubmission(submission));
   private compacting = false;
   private shareEpoch = 0;
   private pendingDeletes = new Map<string, { resolve: (result: { ok: boolean; error?: string }) => void; timer: NodeJS.Timeout }>();
@@ -57,7 +58,8 @@ export class CompanionBridge implements AskChannel {
     status: "idle",
     remoteEnabled: false,
     connectedAt: new Date().toISOString(),
-    asks: []
+    asks: [],
+    submissions: []
   };
 
   constructor(private readonly pi: ExtensionAPI, readonly sessionId: string = randomUUID(),
@@ -209,6 +211,22 @@ export class CompanionBridge implements AskChannel {
     this.send({ type: "session.update", session: { backgroundWork } });
   }
 
+  observeInput(input: InputObservation) {
+    this.submissions.observeInput(input);
+  }
+
+  observeRun(prompt: string) {
+    this.submissions.observeRun(prompt);
+  }
+
+  observeUserMessage(text: string) {
+    this.submissions.observeUserMessage(text);
+  }
+
+  observeSettled(aborted: boolean) {
+    this.submissions.observeSettled(aborted, this.ctx?.hasPendingMessages?.() ?? false);
+  }
+
   invalidateContext() {
     this.pendingPrompt = undefined;
     this.telemetry.invalidateContext();
@@ -247,7 +265,7 @@ export class CompanionBridge implements AskChannel {
     if (this.metadataTimer) clearInterval(this.metadataTimer);
     this.metadataTimer = undefined;
     for (const entry of [...this.asks.values()]) entry.settle(undefined);
-    this.clearSubmission();
+    this.submissions.abandon("Session sharing ended before Pi confirmed this message.");
     for (const pending of this.pendingDeletes.values()) {
       clearTimeout(pending.timer);
       pending.resolve({ ok: false, error: "Session sharing ended." });
@@ -286,7 +304,10 @@ export class CompanionBridge implements AskChannel {
       this.restoreStatus = () => { if (ui.setStatus === wrapped) ui.setStatus = original; };
     }
     if (!this.metadataTimer) {
-      this.metadataTimer = setInterval(() => this.refreshMetadata(), 1000);
+      this.metadataTimer = setInterval(() => {
+        this.submissions.sweep(this.ctx?.hasPendingMessages?.() ?? false);
+        this.refreshMetadata();
+      }, 1000);
       this.metadataTimer.unref();
     }
     this.refreshMetadata();
@@ -359,7 +380,7 @@ export class CompanionBridge implements AskChannel {
 
   close() {
     this.shareEpoch++;
-    this.clearSubmission();
+    this.submissions.abandon("The Pi session closed before confirming this message.");
     this.closed = true;
     this.restoreDialogs?.();
     this.restoreDialogs = undefined;
@@ -499,20 +520,23 @@ export class CompanionBridge implements AskChannel {
     else if (status === "rejected" && message) this.emit("command.notice", { text: message });
   }
 
-  private clearSubmission() {
-    if (this.pendingSubmission) clearTimeout(this.pendingSubmission.timer);
-    this.pendingSubmission = undefined;
+  private publishSubmission(submission: Submission) {
+    this.snapshot.submissions = this.submissions.list();
+    this.send({ type: "session.update", session: { submissions: this.snapshot.submissions } });
+    if (submission.status === "observed") {
+      this.emit("user.message", { title: submission.deliverAs === "steer" ? "You · steer" : "You", text: submission.text, requestId: submission.id });
+    }
+    if (submission.status === "observed" || submission.status === "queued") this.receipt(submission.id, "accepted", submission.message);
+    if (submission.status === "rejected") this.receipt(submission.id, "rejected", submission.message);
   }
 
-  /** Text is accepted only when Pi's lifecycle observes it, not on socket enqueue. */
-  observePrompt(text: string) {
-    const pending = this.pendingSubmission;
-    if (!pending || pending.text.trim() !== text.trim()) return;
-    this.clearSubmission();
-    this.receipt(pending.requestId, "accepted");
-  }
-
-  private async submit(text: string, deliverAs: "followUp" | "steer", requestId?: string) {
+  private async submit(text: string, deliverAs: DeliverAs, requestId?: string) {
+    // A repeated request is answered from what is already known and never sent twice.
+    const known = requestId ? this.submissions.get(requestId) : undefined;
+    if (known) {
+      this.publishSubmission(known);
+      return;
+    }
     if (typeof text !== "string" || !text.trim() || this.compacting) {
       this.receipt(requestId, "rejected", this.compacting ? "Wait for session compaction to finish." : "There is no text to send.");
       return;
@@ -547,23 +571,31 @@ export class CompanionBridge implements AskChannel {
         return;
       }
     }
-    if (requestId && !slash && this.pendingSubmission) {
-      this.receipt(requestId, "rejected", "Pi has not yet picked up the previous message. Check Activity before retrying.");
+    await this.sendToPi(text, deliverAs, requestId, slash?.name);
+  }
+
+  private async sendToPi(text: string, deliverAs: DeliverAs, requestId?: string, slashName?: string) {
+    const options = { deliverAs, expandPromptTemplates: true };
+    if (!requestId || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) {
+      try { await this.pi.sendUserMessage(text, options); }
+      catch { this.receipt(requestId, "rejected", "Pi could not accept this message."); }
       return;
     }
-    if (requestId && !slash) this.pendingSubmission = {
-      requestId, text, timer: setTimeout(() => this.clearSubmission(), 30_000)
-    };
-    try {
-      // Pi's extension API returns void. For normal text, never treat that as
-      // model admission. Registered slash handlers can finish without a model
-      // turn; acknowledge dispatch, not completion, in that case.
-      await this.pi.sendUserMessage(text, { deliverAs, expandPromptTemplates: true });
-      if (slash) this.receipt(requestId, "accepted", "Command sent to Pi.");
-    } catch {
-      if (this.pendingSubmission?.requestId === requestId) this.clearSubmission();
-      this.receipt(requestId, "rejected", "Pi could not accept this message.");
+    if (this.submissions.isFull()) {
+      this.receipt(requestId, "rejected", "Too many messages are waiting for Pi. Check Activity before sending more.");
+      return;
     }
+    const invokesCommand = (this.pi.getCommands?.() ?? []).some(command => command.name === slashName && command.source === "extension");
+    this.submissions.begin(requestId, text, deliverAs);
+    try {
+      // Pi returns void here: only its hooks, run inside this context, confirm the message.
+      await runAsSubmission(requestId, () => this.pi.sendUserMessage(text, options));
+    } catch {
+      this.submissions.reject(requestId, "Pi could not accept this message.");
+      return;
+    }
+    // Extension commands run without further hooks: report invocation, not completion.
+    if (invokesCommand) this.submissions.commandInvoked(requestId);
   }
 
   private availableModels(ctx: ExtensionContext) {

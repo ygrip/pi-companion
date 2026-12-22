@@ -167,6 +167,21 @@ Inside any Pi session:
 
 A paired device cannot access sessions that have not explicitly enabled remote control. Turning `/remote-control` off or running `/companion off` closes this session’s daemon channel: it disappears from paired devices and becomes **Ended** on the local dashboard. Pi continues locally; local Pi history is untouched. Sharing does not reconnect itself while disabled. `/remote-control` can enable sharing directly, including on a fresh session; `/companion` can also resume it. Temporary uploads follow the usual disconnected-session cleanup below.
 
+## Remote messages and delivery status
+
+Every message sent from a paired device keeps one ID and shows what is actually known about it:
+
+| Status | Meaning |
+| --- | --- |
+| Sending to Pi (`dispatched`) | Handed to Pi; nothing has confirmed it yet |
+| Queued (`queued`) | Waiting in Pi's native steer or follow-up queue |
+| In Pi (`observed`) | Pi started a run with it, took it from the queue, or (slash command) received it. Not a claim that it finished |
+| Rejected | Pi or Companion refused it |
+| Cancelled | Pi was stopped before using it |
+| Not confirmed (`unconfirmed`) | The outcome cannot be known; nothing is resent automatically |
+
+Pi's extension `sendUserMessage` returns nothing and has no queue disposition event, so Companion correlates its own submissions through the `input`, `before_agent_start`, `message_start` and `agent_settled` hooks. Another extension that swallows a message, a prompt that fails before a run starts, or messages restored to the terminal editor therefore end as *Not confirmed* or *Cancelled*. Companion never edits or submits the terminal editor. A stable submission ID and a queue disposition event in Pi's extension API would remove this inference.
+
 ## Questions from Pi
 
 Pi's `companion_ask_user` tool asks one to four questions at once. Each question can offer options with descriptions, allow several choices (`multiSelect`), and accept a free-text "Other" answer; a question without options is free text. The browser shows them in a bottom sheet within thumb reach; "Later" hides it until you tap the waiting-question badge.

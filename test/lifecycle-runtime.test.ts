@@ -41,6 +41,7 @@ const bridge = dataModule(transpile('../src/bridge.ts')
   .replace('from "./git-changes.js"', `from ${JSON.stringify(new URL('../src/git-changes.ts', import.meta.url).href)}`)
   .replace('from "./session-changes.js"', `from ${JSON.stringify(new URL('../src/session-changes.ts', import.meta.url).href)}`)
   .replace('from "./session-tasks.js"', `from ${JSON.stringify(new URL('../src/session-tasks.ts', import.meta.url).href)}`)
+  .replace('from "./submissions.ts"', `from ${JSON.stringify(new URL('../src/submissions.ts', import.meta.url).href)}`)
   .replace('from "./remote-commands.ts"', `from ${JSON.stringify(new URL('../src/remote-commands.ts', import.meta.url).href)}`)
   .replace('from "./title.js"', `from ${JSON.stringify(new URL('../src/title.ts', import.meta.url).href)}`));
 const extension = dataModule(transpile('../src/index.ts')
@@ -684,6 +685,8 @@ test("normal text has no positive receipt before Pi observes the prompt", async 
     await nextTurn();
     assert.equal(receipt(), undefined);
     app.events.before_agent_start({ messageType: "user", prompt: "Other message" }, app.ctx);
+    assert.equal(receipt(), undefined);
+    app.events.input({ source: "extension", text: "Keep my draft" }, app.ctx);
     assert.equal(receipt(), undefined);
     app.events.before_agent_start({ messageType: "user", prompt: "Keep my draft" }, app.ctx);
     assert.equal(receipt().payload.status, "accepted");

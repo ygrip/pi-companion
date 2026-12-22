@@ -134,6 +134,10 @@ export default function companionExtension(pi: ExtensionAPI) {
   pi.on("input", (event, ctx) => {
     bridge.setContext(ctx);
     bridge.setPrompt(event.text);
+    // Older Pi does not say how input is delivered; a busy agent means it will be queued.
+    const streamingBehavior = (event as { streamingBehavior?: "steer" | "followUp" }).streamingBehavior
+      ?? (ctx.isIdle?.() === false ? "steer" : undefined);
+    bridge.observeInput({ source: event.source, text: event.text, queuedAs: streamingBehavior });
   });
   pi.on("session_info_changed", (event, ctx) => {
     bridge.setContext(ctx);
@@ -149,13 +153,18 @@ export default function companionExtension(pi: ExtensionAPI) {
   });
   pi.on("before_agent_start", (event, ctx) => {
     bridge.setContext(ctx);
-    if (event.messageType === "user") bridge.observePrompt(event.prompt);
+    if (event.messageType === "user") bridge.observeRun(event.prompt);
     bridge.updateStatus("active");
   });
   pi.on("agent_start", (_event, ctx) => {
     bridge.setContext(ctx);
     bridge.updateStatus("active");
     bridge.emit("agent.start", {});
+  });
+  pi.on("message_start", event => {
+    if (event.message.role !== "user") return;
+    const content = event.message.content;
+    bridge.observeUserMessage(typeof content === "string" ? content : content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"));
   });
   pi.on("agent_end", (event, ctx) => {
     bridge.setContext(ctx);
@@ -164,6 +173,7 @@ export default function companionExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", (event, ctx) => {
     bridge.setContext(ctx);
     bridge.updateStatus("idle");
+    bridge.observeSettled(Boolean(event.aborted));
     bridge.emit("agent.settled", { aborted: event.aborted });
   });
   pi.on("message_end", (event, ctx) => {
@@ -174,10 +184,6 @@ export default function companionExtension(pi: ExtensionAPI) {
       const details = message.details && typeof message.details === 'object' && !Array.isArray(message.details)
         ? message.details as Record<string, unknown> : {};
       bridge.ingestBackgroundWork(message.customType, { ...details, messageContent: message.content });
-    }
-    if (event.message.role === "user") {
-      const content = event.message.content;
-      bridge.observePrompt(typeof content === "string" ? content : content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"));
     }
     const failure = providerError(event.message);
     if (failure) bridge.emit('provider.error', failure);
