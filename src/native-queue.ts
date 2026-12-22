@@ -41,14 +41,16 @@ export class NativeQueue {
     return this.remove(ordered[index]);
   }
 
-  /** The tracked message Pi just delivered in a form that no longer matches its text. */
+  /**
+   * The tracked message Pi just delivered in a form that no longer matches its text.
+   * Pi gives extensions no admission identity, and a later extension may have swallowed any tracked
+   * message before it was queued. Only a single candidate can be named; otherwise nothing is taken.
+   */
   takeRewritten(): QueuedMessage | undefined {
-    const waiting = this.deliveryOrder().filter(message => !message.overtaken);
-    const next = waiting[0];
-    if (!next || !canBeConfirmedByRewrite(next, waiting)) return undefined;
-    return this.remove(next);
+    const waiting = this.messages.filter(message => !message.overtaken);
+    if (waiting.length !== 1) return undefined;
+    return this.remove(waiting[0]);
   }
-
   /** Pi delivers every steer before any follow-up, each in arrival order. */
   private deliveryOrder() {
     const steers = this.messages.filter(message => message.deliverAs === 'steer');
@@ -62,11 +64,3 @@ export class NativeQueue {
   }
 }
 
-/**
- * Skills and templates always change their text. A plain remote message may only be assumed
- * rewritten when no local message is waiting that could be the one Pi delivered.
- */
-function canBeConfirmedByRewrite(next: QueuedMessage, waiting: QueuedMessage[]) {
-  if (!next.submissionId || next.text.startsWith('/')) return true;
-  return waiting.every(message => message.submissionId);
-}

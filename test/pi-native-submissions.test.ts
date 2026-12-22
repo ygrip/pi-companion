@@ -181,18 +181,26 @@ test('an unsupported thinking effort is refused and the effective one is reporte
 });
 
 for (const [label, text] of [['skill', '/skill:demo now'], ['prompt template', '/review this'], ['later transform', 'prefix: me']]) {
-  test(`a queued ${label} that Pi rewrites is still observed`, async () => {
+  test(`the only queued message is still observed after Pi rewrites a ${label}`, async () => {
     await startBusyRun();
     send('rewritten-steer', text, 'steer');
     await waitForStatus('rewritten-steer', 'queued');
-    send('plain-follow', 'afterwards');
-    await waitForStatus('plain-follow', 'queued');
     releaseTool();
     await waitForStatus('rewritten-steer', 'observed');
-    await waitForStatus('plain-follow', 'observed');
-    assert.deepEqual(userMessages(), ['rewritten-steer', 'plain-follow']);
   });
 }
+
+test('a handled remote message never takes the receipt of a rewritten one', async () => {
+  await startBusyRun();
+  send('handled-remote', 'swallow me', 'steer');
+  await waitForStatus('handled-remote', 'queued');
+  send('rewritten-remote', 'prefix: second', 'steer');
+  await waitForStatus('rewritten-remote', 'queued');
+  releaseTool();
+  await waitForStatus('handled-remote', 'unconfirmed');
+  await waitForStatus('rewritten-remote', 'unconfirmed');
+  assert.deepEqual(userMessages(), []);
+});
 
 test('a rewritten local message never confirms a plain remote one another extension handled', async () => {
   await startBusyRun();
