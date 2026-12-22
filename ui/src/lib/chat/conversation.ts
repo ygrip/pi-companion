@@ -1,6 +1,15 @@
 import type { ActivityEntry } from '../activity.ts';
+import { replacementDiff } from '../diff.ts';
 import { fileReplacements, isFileChange, type ActivityRow } from '../session-activity.ts';
 import { isShellTool, shellLabel } from '../shell-activity.ts';
+
+export type FileChangeDetail = {
+  title: string;
+  snippet: string;
+  result: string;
+  isWrite: boolean;
+  patches: ReturnType<typeof replacementDiff>[];
+};
 
 export function atBottom(view: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | 'clientHeight'>) {
   return view.scrollHeight - view.clientHeight - view.scrollTop <= 2;
@@ -116,4 +125,15 @@ export function toolSummary(entry: ActivityEntry) {
     summary.snippet = Object.entries(input).slice(0, 8).map(([key, value]) => `${key}: ${text(value).slice(0, 120)}`).join('\n') || args.slice(0, 160);
   }
   return summary;
+}
+
+export function fileChangeDetail(entry: ActivityEntry): FileChangeDetail {
+  const summary = toolSummary(entry);
+  return {
+    title: summary.title,
+    snippet: summary.snippet,
+    result: summary.result,
+    isWrite: entry.title.toLowerCase() === 'write',
+    patches: summary.replacements.map(replacement => replacementDiff(replacement.before, replacement.after))
+  };
 }

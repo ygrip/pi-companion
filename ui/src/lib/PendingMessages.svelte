@@ -4,7 +4,7 @@
 
   let { items, onedit, ondismiss }: {
     items: PendingMessage[];
-    onedit: (item: PendingMessage) => void;
+    onedit?: (item: PendingMessage) => void;
     ondismiss: (item: PendingMessage) => void;
   } = $props();
 </script>
@@ -18,9 +18,9 @@
           <p class="text" title={item.text}>{item.text}</p>
           {#if item.message}<p class="note">{item.message}</p>{/if}
         </div>
-        {#if !isWaiting(item.status)}
+        {#if !isWaiting(item.status) || !onedit}
           <div class="actions">
-            <button type="button" class="btn btn-ghost btn-sm" onclick={() => onedit(item)}>Edit again</button>
+            {#if onedit}<button type="button" class="btn btn-ghost btn-sm" onclick={() => onedit(item)}>Edit again</button>{/if}
             <button type="button" class="btn btn-ghost btn-icon" aria-label="Dismiss message: {item.text.slice(0, 60)}" onclick={() => ondismiss(item)}><Icon name="close" size={14} /></button>
           </div>
         {/if}

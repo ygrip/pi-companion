@@ -6,7 +6,7 @@ import { attachmentPrompt } from '../attachments.ts';
 import { restoreToDraft, type PendingMessage } from '../outbox.ts';
 import { matchingSlashCommands, slashToken } from '../slash-commands.ts';
 import type { PreviewTarget } from '../artifact-preview.ts';
-import { delivery } from './conversation.ts';
+import { delivery, type FileChangeDetail } from './conversation.ts';
 import { Uploads } from './uploads.svelte.ts';
 
 export type Panel = 'activity' | 'files' | 'changes';
@@ -24,6 +24,7 @@ export class Workspace {
   pending = $derived(companion.outbox.filter(item => item.sessionId === this.id));
   askOpen = $state(false);
   preview = $state<PreviewTarget | null>(null);
+  fileChange = $state.raw<FileChangeDetail | null>(null);
   tab = $state<Panel>('activity');
   loading = $state(true);
   historyError = $state('');
@@ -31,9 +32,11 @@ export class Workspace {
   filesError = $state('');
   uploads = new Uploads();
   private disposed = false;
+  private onSend?: () => void;
 
-  constructor(id: string) {
+  constructor(id: string, onSend?: () => void) {
     this.id = id;
+    this.onSend = onSend;
     $effect(() => {
       untrack(() => {
         void this.load();
@@ -43,6 +46,13 @@ export class Workspace {
         this.disposed = true;
         this.uploads.reset();
       };
+    });
+    let previousConnection = companion.connection;
+    $effect(() => {
+      const connection = companion.connection;
+      const reconnected = previousConnection !== 'online' && connection === 'online';
+      previousConnection = connection;
+      if (reconnected && untrack(() => Boolean(this.historyError))) untrack(() => void this.load());
     });
     $effect(() => {
       if (this.readOnly) this.tab = 'activity';
@@ -128,7 +138,8 @@ export class Workspace {
   mode = $state<'auto' | 'plan'>('auto');
   submitting = $state(false);
   action = $derived(delivery(this.mode, this.active, this.steer));
-  disabled = $derived(!this.session || this.submitting || this.readOnly || this.ended || this.reconnecting || this.session.compacting || companion.connection !== 'online' || this.uploads.busy || this.uploads.invalid || (this.mode === 'auto' && !this.prompt.trim() && !this.uploads.ready.length));
+  canSend = $derived(Boolean(this.session) && !this.submitting && !this.readOnly && !this.ended && !this.reconnecting && !this.session?.compacting && !this.uploads.busy && !this.uploads.invalid && (this.mode === 'plan' || Boolean(this.prompt.trim()) || this.uploads.ready.length > 0));
+  disabled = $derived(!this.canSend || companion.connection !== 'online');
   slashIndex = $state(0);
   dismissed = $state(false);
   matches = $derived.by(() => {
@@ -212,7 +223,11 @@ export class Workspace {
       else this.choose('model');
       return;
     }
-    if (this.disabled) return;
+    if (!this.canSend) return;
+    if (companion.connection !== 'online') {
+      toasts.show('Not connected. Your draft is still here.', 'error');
+      return;
+    }
     const sent = this.prompt;
     const items = this.uploads.items;
     const text = attachmentPrompt(sent, this.uploads.ready);
@@ -229,6 +244,7 @@ export class Workspace {
     if (sent === this.prompt) this.prompt = '';
     this.uploads.remove(items);
     this.steer = false;
+    this.onSend?.();
   }
 
   private async plan(text: string) {

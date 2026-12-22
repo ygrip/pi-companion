@@ -16,15 +16,25 @@
   import Transcript from './Transcript.svelte';
   import Composer from './Composer.svelte';
   import Files from './Files.svelte';
+  import FileChangeDialog from './FileChangeDialog.svelte';
 
   let { id }: { id: string } = $props();
-  const chat = new Workspace(untrack(() => id));
   const inspector = new Inspector();
+  const chat = new Workspace(untrack(() => id), inspector.transcript.follow);
   const layout = inspector.layout;
   const tab = $derived(chat.tab);
   const covered = $derived(!inspector.split && tab !== 'activity');
-  beforeNavigate(() => { chat.preview = null; });
+  beforeNavigate(() => {
+    chat.preview = null;
+    chat.fileChange = null;
+  });
 </script>
+
+{#snippet askButton()}
+  {#if !chat.ended && chat.asks.length && !chat.askOpen}
+    <button class="btn ask" onclick={() => chat.askOpen = true}><Icon name="question" size={16} />Answer Pi <span class="badge count">{chat.asks.length}</span></button>
+  {/if}
+{/snippet}
 
 <svelte:window onkeydown={event => inspector.escape(event, chat)} />
 {#if !chat.session}
@@ -53,9 +63,7 @@
         </div>
       {/if}
       <Transcript {chat} scroll={inspector.transcript} />
-      {#if !chat.ended && chat.asks.length && !chat.askOpen}
-        <button class="btn ask" onclick={() => chat.askOpen = true}><Icon name="question" size={16} />Answer Pi <span class="badge count">{chat.asks.length}</span></button>
-      {/if}
+      {@render askButton()}
       <Composer {chat} />
     </section>
     {#if tab !== 'activity' && !chat.readOnly}
@@ -65,6 +73,12 @@
           <h2 id="panel-title">{#if tab === 'files'}Shared files{:else}Changes{/if}</h2>
           <button class="btn btn-icon btn-ghost" aria-label="Close inspector" onclick={() => inspector.show(chat, 'activity')}><Icon name="close" /></button>
         </header>
+        {#if covered}
+          {#if chat.reconnecting}
+            <div class="notice scroll" role="status">Pi is reconnecting. Your draft and attachments are kept.</div>
+          {/if}
+          {@render askButton()}
+        {/if}
         {#if tab === 'files'}
           <Files {chat} />
         {:else if tab === 'changes'}
@@ -78,6 +92,7 @@
   {:else if chat.preview}
     <ArtifactPreview target={chat.preview} onclose={() => chat.preview = null} />
   {/if}
+  <FileChangeDialog detail={chat.fileChange} onclose={() => chat.fileChange = null} />
   {#if !chat.ended}
     <AskSheet sessionId={id} asks={chat.asks} bind:open={chat.askOpen} />
     <TerminalPopup sessionId={id} popups={chat.session.popups ?? []} />
@@ -91,9 +106,9 @@
   .heading { grid-column: 1/-1; min-width: 0; }
   .conversation, aside { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--clay-soft); background: var(--surface); overflow: hidden; }
   .conversation { container-type: size; }
-  .notice { padding: 8px 14px; font-size: .86rem; max-height: 20%; background: var(--surface-2); overflow-wrap: anywhere; }
+  .notice { flex: none; padding: 8px 14px; font-size: .86rem; max-height: 20%; background: var(--surface-2); overflow-wrap: anywhere; }
   .notice a { color: var(--accent-text); }
-  .ask { align-self: center; color: var(--accent-text); background: var(--accent-soft); margin-block: 3px; }
+  .ask { flex: none; align-self: center; color: var(--accent-text); background: var(--accent-soft); margin-block: 3px; }
   aside.overlay { position: absolute; inset: 0; z-index: 5; }
   aside header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding: 4px; }
   h2 { font-size: .97rem; margin: 0; }

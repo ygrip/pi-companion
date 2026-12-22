@@ -25,7 +25,7 @@
   <li class="line {entry.kind}" data-event={entry.id}>
     <time datetime={new Date(entry.at).toISOString()} title={new Date(entry.at).toLocaleString()}>{new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
     {#if entry.kind === 'tool'}
-      <Tool {row}>
+      <Tool {row} oninspect={detail => chat.fileChange = detail}>
         {#each row.children as child (child.entry.id)}{@render event(child)}{/each}
       </Tool>
     {:else if entry.kind === 'thinking'}

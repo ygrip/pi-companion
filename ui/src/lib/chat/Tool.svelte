@@ -3,15 +3,14 @@
   import Icon from '../Icon.svelte';
   import { durationLabel, isFileChange, type ActivityRow } from '../session-activity.ts';
   import { replacementDiff } from '../diff.ts';
-  import { needsAttention, toolSummary } from './conversation.ts';
+  import { fileChangeDetail, needsAttention, toolSummary, type FileChangeDetail } from './conversation.ts';
 
-  let { row, children }: { row: ActivityRow; children: Snippet } = $props();
+  let { row, children, oninspect }: { row: ActivityRow; children: Snippet; oninspect: (detail: FileChangeDetail) => void } = $props();
   const entry = $derived(row.entry);
   const tool = $derived(toolSummary(entry));
   const lines = $derived(tool.result.split('\n').length);
   const patches = $derived(tool.replacements.map(replacement => replacementDiff(replacement.before, replacement.after)));
   const failed = $derived(row.children.filter(child => child.entry.status === 'error').length);
-  let dialog = $state<HTMLDialogElement | null>(null);
 </script>
 
 {#snippet content()}
@@ -41,13 +40,7 @@
 {/if}
 {#if isFileChange(entry)}
   {#if tool.replacements.length}<details><summary>Preview change{#if tool.replacements.length > 1} · {tool.replacements.length} edits{/if}</summary>{@render content()}</details>{/if}
-  <button class="btn btn-ghost" aria-haspopup="dialog" aria-label="Open details for {tool.snippet}" onclick={() => dialog?.showModal()}><Icon name="maximize" size={14} />Details</button>
-  <dialog bind:this={dialog} aria-label={tool.title}>
-    <form method="dialog"><button class="btn btn-ghost btn-icon" aria-label="Close file change"><Icon name="close" /></button></form>
-    <h2>{tool.title}</h2><code>{tool.snippet}</code>
-    {@render content()}
-    {#if tool.result}<h3>Tool result</h3><pre>{tool.result}</pre>{/if}
-  </dialog>
+  <button class="btn btn-ghost" aria-haspopup="dialog" aria-label="Open details for {tool.snippet}" onclick={() => oninspect(fileChangeDetail(entry))}><Icon name="maximize" size={14} />Details</button>
 {/if}
 {#if tool.result && (!isFileChange(entry) || entry.status === 'error')}
   <details open={entry.status === 'error'}>
@@ -70,8 +63,4 @@
   .patch :global(.add) { background: var(--diff-add); }
   .patch :global(.del) { background: var(--diff-del); }
   ol { list-style: none; margin: 0; padding-left: 3%; border-left: 2px solid var(--border-strong); }
-  dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 18px; margin: auto; padding: 16px; max-height: 92dvh; width: min(92vw,800px); }
-  dialog::backdrop { background: var(--overlay); }
-  form { float: right; }
-  h2 { font-size: 1.1rem; }
 </style>

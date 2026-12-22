@@ -236,3 +236,14 @@ test('a sent message leaves the composer at once and its progress is tracked unt
   store.connection = 'offline';
   assert.equal(store.sendMessage('s', 'later', 'followUp'), false);
 });
+
+test('git.diff errors are recorded inline without repeating error toasts', async () => {
+  const { Companion } = await import(dataModule(source));
+  const { toasts } = await import(toast);
+  const store = new Companion();
+  const before = toasts.items.length;
+  store.handleBridge('s', { type: 'git.diff', staged: false, error: 'Not a Git repository.' });
+  assert.equal(store.diffs.s.error, 'Not a Git repository.');
+  assert.equal(store.diffs.s.loading, false);
+  assert.equal(toasts.items.length, before);
+});

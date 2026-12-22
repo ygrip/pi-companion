@@ -33,9 +33,13 @@ export class TranscriptScroll {
     this.following = atBottom(view);
   };
 
-  latest = () => {
+  follow = () => {
     this.following = true;
     this.pin();
+  };
+
+  latest = () => {
+    this.follow();
     this.view?.focus({ preventScroll: true });
   };
 

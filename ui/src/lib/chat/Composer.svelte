@@ -11,6 +11,11 @@
 </script>
 
 {#if chat.ended}
+  {#if chat.pending.length}
+    <div class="ended-pending scroll">
+      <PendingMessages items={chat.pending} ondismiss={item => companion.dismissMessage(item.id)} />
+    </div>
+  {/if}
   <p class="ended">Session ended. History is read-only.</p>
 {:else if !chat.readOnly}
   <form class="composer" onsubmit={event => { event.preventDefault(); void chat.submit(); }}>
@@ -59,6 +64,8 @@
   form:focus-within { border-color: var(--accent-text); }
   p { margin: 0; padding: 4px 8px; font-size: .82rem; color: var(--text-2); overflow-wrap: anywhere; }
   .ended { text-align: center; padding: 12px; }
+  .ended-pending { flex: none; width: min(calc(100% - 16px), 50rem); margin: 4px auto 0; max-height: min(24cqh, 178px); }
+  .ended-pending :global(.pending) { max-height: none; margin: 0; }
   .extras { max-height: min(24cqh, 178px); }
   .extras :global(.pending) { max-height: none; }
   .editor, .bar, .tools, .delivery { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -74,6 +81,7 @@
   .delivery[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-line); }
   @container (width < 410px) {
     form { width: calc(100% - 8px); margin: 2px auto 4px; padding: 4px; }
+    .ended-pending { width: calc(100% - 8px); }
     .send { padding: 0; width: 44px; }
     .send span, code { display: none; }
     .segmented { padding: 2px; gap: 0; }
@@ -85,7 +93,7 @@
   @container (height < 300px) {
     form { margin-block: 0; padding: 2px; }
     .bar { margin-top: 0; }
-    .extras { max-height: 44px; }
+    .extras, .ended-pending { max-height: 44px; }
     textarea { max-height: 44px; }
   }
   @container (height < 190px) {

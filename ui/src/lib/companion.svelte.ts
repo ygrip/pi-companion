@@ -503,7 +503,6 @@ class Companion {
         files: Array.isArray(inner.files) ? inner.files : undefined,
         scope: inner.scope === 'session' ? 'session' : undefined,
         warnings: Array.isArray(inner.warnings) ? inner.warnings : [], loading: false } };
-      if (error) toasts.show(error, 'error');
       return;
     }
     if (typeof inner.seq === 'number') {

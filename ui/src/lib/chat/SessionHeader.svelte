@@ -42,6 +42,7 @@
   }
   function openBackground() { closeMenu(); work.openBackground(); }
   function openTasks() { closeMenu(); work.openTasks(); }
+  function openModel() { closeMenu(); chat.modelPicker?.open(); }
 </script>
 
 <svelte:window onpointerdown={outside} onfocusin={outside} onkeydown={menuKey} />
@@ -66,6 +67,9 @@
     <div class="actions">
       <button class="btn btn-ghost" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={16} />Background work <b>{active.length} active</b></button>
       <button class="btn btn-ghost" onclick={openTasks} aria-haspopup="dialog"><Icon name="plan" size={16} />Tasks <b>{completed}/{leaves.length}</b></button>
+      {#if chat.modelSupported && !chat.readOnly && !ended}
+        <button class="btn btn-ghost" onclick={openModel} aria-haspopup="dialog"><Icon name="lightning" size={16} />Change model <b>{session.mainModel || 'Model'}</b></button>
+      {/if}
       {#if !chat.readOnly && chat.compactSupported}
         <button class="btn btn-ghost" disabled={!chat.canCompact} onclick={() => { closeMenu(); void chat.compact(); }} title="Summarize earlier context when Pi is connected and idle"><Icon name="compact" size={16} />{#if session.compacting || chat.compacting}Compacting…{:else}Compact session{/if}</button>
       {/if}
