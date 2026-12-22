@@ -9,6 +9,7 @@
 // Playwright is not resolvable from this repo, e.g. PLAYWRIGHT=/path/to/node_modules/playwright/index.mjs,
 // and set CHROME to a Chrome/Chromium executable if Playwright's browser is not installed.
 import { spawn, execFileSync } from 'node:child_process';
+import { checkAutomationWorkspace } from './check-automation-workspace.mjs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -224,6 +225,8 @@ try {
   // CHROME=/path/to/chrome uses an existing browser instead of Playwright's bundled one.
   const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
 
+  await checkAutomationWorkspace(browser, open, BASE, demoAutomations[0]);
+
   // Desktop overview, dark.
   {
     const { context, page } = await open(browser, { width: 1440, height: 1200, theme: 'dark' });
@@ -248,16 +251,21 @@ try {
     await page.getByRole('searchbox').fill('');
     await page.goto(BASE + '/automations/demo-review'); await settle(page);
     await shot(page, 'automation-detail');
-    await page.getByRole('tab', { name: /Run history/ }).click();
-    if (await page.locator('.routine-table tbody tr').count() !== 10) throw new Error('History page size is not 10');
+    await page.getByRole('link', { name: 'Run history' }).click();
+    if (await page.locator('#history .rows a').count() !== 10) throw new Error('History page size is not 10');
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
-    if (!(await page.locator('.automation-pagination').textContent()).includes('Page 2')) throw new Error('Pagination failed');
+    await page.locator('.automation-pagination').filter({ hasText: 'Page 2' }).waitFor();
     await page.getByRole('button', { name: 'Previous page', exact: true }).click();
     await shot(page, 'automation-history');
     await page.getByLabel('Run status').selectOption('failed');
-    if (await page.locator('.routine-table tbody tr').count() !== 6) throw new Error('History filter failed');
-    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
-    await page.getByRole('button', { name: 'Edit automation', exact: true }).click();
+    await page.waitForURL(/status=failed/);
+    if (await page.locator('#history .rows a').count() !== 6) throw new Error('History filter failed');
+    await page.locator('#definition-menu').press('Enter');
+    const remove = page.getByRole('button', { name: 'Delete automation', exact: true });
+    await remove.press('Enter');
+    await page.getByRole('dialog').press('Escape');
+    if (!(await remove.evaluate(el => el === document.activeElement))) throw new Error('Delete focus did not return');
+    await page.getByRole('button', { name: 'Edit definition', exact: true }).click();
     if (!(await page.getByLabel('Automation name', { exact: true }).evaluate(el => el === document.activeElement))) throw new Error('Editor did not focus');
     await sleep(500);
     await shot(page, 'automation-editor');
@@ -336,8 +344,8 @@ try {
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Mobile automation list overflows');
     await page.goto(BASE + '/automations/demo-review'); await settle(page);
     await shot(page, 'automation-detail-mobile');
-    await page.getByRole('tab', { name: /Run history/ }).click();
-    await page.locator('#panel-history .collection-toolbar').scrollIntoViewIfNeeded();
+    await page.getByRole('link', { name: 'Run history' }).click();
+    await page.locator('#history .collection-toolbar').scrollIntoViewIfNeeded();
     await shot(page, 'automation-history-mobile');
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Mobile automation history overflows');
     await page.goto(BASE + '/automations'); await settle(page);

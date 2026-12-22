@@ -60,8 +60,6 @@
 .automation-workspace .step-preview { display: block; overflow-wrap: anywhere; font-size: .7rem; color: var(--text-2); margin-top: 8px; max-height: 100px; overflow: auto; white-space: pre-wrap; }
 @media (max-width: 900px) { .automation-workspace .summary-grid { grid-template-columns: 1fr; } .automation-workspace .automation-grid { grid-template-columns: 1fr; } }
 @media (max-width: 550px) { .automation-workspace { gap: 14px; } .automation-workspace .automation-hero { padding: 20px; gap: 16px; } .automation-workspace .clay-icon { width: 52px; height: 52px; } .automation-workspace .hero-copy { gap: 12px; } .automation-workspace .bento-card { padding: 16px; } .automation-workspace .bento-stats { gap: 8px; } .automation-workspace .stat { padding: 12px; } .automation-workspace .stat strong { font-size: 1.15rem; } .automation-workspace .stat span { font-size: .65rem; } .automation-workspace .filters, .automation-workspace .filter-field { flex: 1; } .automation-workspace .search-input { width: 100%; min-width: 120px; } .automation-workspace .collection-scroll { max-height: 60vh; padding-right: 4px; } .automation-workspace .run-card { grid-template-columns: minmax(0, 1fr) auto; } .automation-workspace .run-card > .automation-badge { grid-column: 1 / -1; } .automation-workspace .info-pairs { gap: 12px; } .automation-workspace .tab-bar { align-self: stretch; } .automation-workspace .tab-bar button { flex: 1; justify-content: center; padding: 10px; } }
-.automation-detail .automation-hero { flex-direction: column; align-items: stretch; }
-.automation-detail .automation-hero .automation-actions { width: 100%; }
 .automation-detail .automation-actions > .btn { flex: 1; }
 .automation-detail #automation-editor { scroll-margin-top: 100px; }
 .automation-workspace .automation-back { width: fit-content; }
@@ -103,53 +101,21 @@
   .automation-detail .automation-actions > .btn { width: 100%; }
   .automation-detail .info-pairs { grid-template-columns: 1fr; }
 }
-@media(max-width: 760px) {
-  /* Run history reads as a compact card on phones rather than stacked table cells. */
-  .automation-detail .routine-table tr { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-  .automation-detail .routine-table .title-cell { grid-column: 1 / -1; grid-row: 1; }
-  .automation-detail .routine-table .title-cell .row-link { font-size: .9rem; }
-  .automation-detail .routine-table td[data-label="Duration"] { grid-column: 1; grid-row: 2; }
-  .automation-detail .routine-table .status-cell { grid-column: 2; grid-row: 2; justify-self: end; }
-}
-/* Detail views separate starting a run, scheduling, and editing the saved definition. */
-.automation-detail .detail-header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 24px; align-items: center; }
-.automation-detail .detail-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; color: var(--text-2); font-size: .85rem; }
-.automation-detail .detail-run-control { display: grid; gap: 10px; min-width: 0; }
-.automation-detail .detail-run-control .btn { width: 100%; }
-.automation-detail .detail-run-control p { margin: 0; color: var(--text-2); font-size: .8rem; line-height: 1.55; }
-.automation-detail .detail-overview { display: grid; gap: 20px; min-width: 0; }
-.automation-detail .detail-status-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; }
-.automation-detail .detail-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.automation-detail .detail-overview h2 { margin: 0; font-size: 1.05rem; line-height: 1.45; }
-.automation-detail .automation-note { font-size: .875rem; line-height: 1.65; }
-.automation-detail .detail-schedule { margin: 18px 0 0; font-size: .95rem; font-weight: 650; overflow-wrap: anywhere; }
-.automation-detail .detail-wide { grid-column: 1 / -1; }
-.automation-detail .detail-schedule-toggle, .automation-detail .detail-result-link { margin-top: 20px; }
-.automation-detail .detail-empty-title { margin: 20px 0 8px; font-size: 1rem; font-weight: 650; }
-.automation-detail .detail-execution > .automation-note { margin-top: 10px; max-width: 75ch; }
-.automation-detail .detail-execution-notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
-.automation-detail .detail-execution-notes h3 { margin: 0 0 8px; font-size: .875rem; }
-.automation-detail .detail-execution-notes p { margin: 0; color: var(--text-2); font-size: .85rem; line-height: 1.65; }
+/* Detail and report share one page scroll; long identifiers wrap inside their pane. */
+.automation-detail, .run-report { overflow-wrap: anywhere; gap: 16px; }
+:is(.automation-detail, .run-report) :focus-visible { outline-color: var(--accent-text); }
+:is(.automation-detail, .run-report) .automation-badge[data-status='succeeded'] { color: color-mix(in srgb, var(--ok) 78%, var(--text)); }
+:is(.automation-detail, .run-report) .automation-badge[data-status='failed'] { color: color-mix(in srgb, var(--danger) 80%, var(--text)); }
+:is(.automation-detail, .run-report) .btn { white-space: normal; max-width: 100%; text-align: center; }
+:is(.automation-detail, .run-report) h2 { font-size: 1.05rem; line-height: 1.45; }
+.automation-detail .automation-note { font-size: .82rem; line-height: 1.65; }
+.automation-detail .script-view pre { max-height: none; overflow: visible; }
+.automation-detail .automation-pagination > div { flex-wrap: wrap; }
 .automation-detail .detail-host-note { display: flex; align-items: flex-start; gap: 10px; margin: 20px 0 0; color: var(--text-2); font-size: .85rem; line-height: 1.6; }
 .automation-detail .detail-host-note > svg { flex-shrink: 0; margin-top: 3px; }
-.automation-detail .detail-definition-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
-.automation-detail .detail-definition-head > div { min-width: 0; }
-.automation-detail .detail-definition-head .automation-note { margin-top: 6px; }
-.automation-detail .detail-definition-head .automation-actions { width: auto; }
 .automation-detail .detail-access-note { margin-top: 14px; max-width: 75ch; }
-.automation-detail .detail-delete-confirm { margin-top: 20px; padding: 16px; border: 1px solid var(--danger); border-radius: 16px; background: var(--danger-soft); }
-.automation-detail .detail-delete-confirm p { margin: 0; font-size: .875rem; line-height: 1.6; }
-.automation-detail .detail-editor { margin-top: 20px; }
-.automation-detail .script-view summary { min-height: 44px; padding: 12px 0; box-sizing: border-box; }
-@media (max-width: 900px) {
-  .automation-detail .detail-header, .automation-detail .detail-status-grid { grid-template-columns: minmax(0, 1fr); }
-  .automation-detail .detail-run-control { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
-}
+.automation-detail .script-view summary { min-height: 44px; padding: 12px 0; }
 @media (max-width: 550px) {
-  .automation-detail .detail-overview, .automation-detail .detail-status-grid { gap: 16px; }
-  .automation-detail .detail-header { gap: 18px; }
-  .automation-detail .detail-run-control, .automation-detail .detail-execution-notes { grid-template-columns: minmax(0, 1fr); }
-  .automation-detail .detail-definition-head { align-items: stretch; }
-  .automation-detail .detail-definition-head .automation-actions { width: 100%; }
+  :is(.automation-detail, .run-report) .bento-card { padding: 15px; border-radius: 18px; }
 }
 @media(prefers-reduced-motion: reduce) { .automation-workspace * { transition: none !important; animation: none !important; } }

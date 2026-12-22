@@ -20,9 +20,10 @@ for (const scenario of [
 test('detail copy distinguishes execution outcomes, host permissions and editing access', () => {
   const page = readFileSync(new URL('../ui/src/routes/automations/[id]/+page.svelte', import.meta.url), 'utf8');
   assert.doesNotMatch(page, /Three phases to a finished routine|capture output, a summary|Enable automation|Disable scheduling/);
-  assert.match(page, /Only a failed main action is retried/);
-  assert.match(page, /retried action may repeat side effects/);
-  assert.match(page, /Run after success, failure or a failed precondition/);
+  const flow = readFileSync(new URL('../ui/src/lib/AutomationFlow.svelte', import.meta.url), 'utf8');
+  assert.match(flow, /retried action may repeat side effects/);
+  assert.match(flow, /run after success, failure or a failed precondition/);
+  assert.match(page, /Configured steps, not measured results/);
   assert.match(page, /not sandboxed/);
   assert.match(page, /Paired devices can start and stop runs/);
   assert.match(page, /desktop-width window/);

@@ -37,17 +37,15 @@ test('flow summaries are compact but detailed text stays intact and uninterprete
   assert.equal(automationStepLabel({ type: 'pi', prompt: '  ', cwd: '/repo' }), 'Pi task');
 });
 
-test('automation detail opens native scrollable flowchart dialogs from compact phase cards', () => {
+test('automation detail uses inline keyboard disclosures for all steps and failure paths', () => {
   const component = readFileSync(new URL('../ui/src/lib/AutomationFlow.svelte', import.meta.url), 'utf8');
   const page = readFileSync(new URL('../ui/src/routes/automations/[id]/+page.svelte', import.meta.url), 'utf8');
   assert.match(page, /<AutomationFlow \{automation\} \/>/);
-  assert.match(component, /aria-haspopup="dialog"/);
-  assert.match(component, /dialog\?\.showModal\(\)/);
-  assert.match(component, /onclose=\{closed\}/);
-  assert.match(component, /oncancel=/);
-  assert.match(component, /opener\.focus\(\)/);
-  assert.match(component, /role="region" aria-label="Scrollable execution flowchart" tabindex="0"/);
-  assert.match(component, /\.flow-scroll\s*\{[^}]*overflow: auto/s);
+  assert.match(component, /<details class="phase"/);
+  assert.match(component, /<details class="branch"/);
+  assert.match(component, /<summary>On failure/);
+  assert.doesNotMatch(component, /steps\.slice|overflow-x: scroll/);
+  assert.match(component, /overflow-wrap: anywhere/);
   assert.match(component, /min-height: 44px/);
   assert.match(component, /\{#each phase.steps as step, index\}/);
   assert.match(component, /\{automationStepText\(step\)\}/);

@@ -1,13 +1,13 @@
 import DOMPurify from 'dompurify';
 import type { HLJSApi } from 'highlight.js';
-import { Marked } from 'marked';
+import { Marked, type MarkedExtension } from 'marked';
 import type { Mermaid } from 'mermaid';
 
 /**
  * Pi's replies are Markdown. Render them to sanitized HTML; code highlighting and Mermaid
  * diagrams are applied afterwards by the `prettify` action, loading their libraries lazily.
  */
-const markdown = new Marked({
+const markdownOptions: MarkedExtension = {
   gfm: true,
   breaks: true,
   renderer: {
@@ -22,7 +22,24 @@ const markdown = new Marked({
       return `<a href="#" data-bridge-ref="${reference}">${this.parser.parseInline(token.tokens)}</a>`;
     }
   }
+};
+const markdown = new Marked(markdownOptions);
+
+// Host output can contain arbitrary HTML. Display it literally, including remote images.
+const outputMarkdown = new Marked(markdownOptions, {
+  renderer: {
+    html(token) { return escapeOutput(token.raw); },
+    image(token) { return escapeOutput(token.raw); }
+  }
 });
+
+function escapeOutput(text: string) {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+export function renderOutputMarkdown(text: string) {
+  return DOMPurify.sanitize(outputMarkdown.parse(text, { async: false }), { FORBID_TAGS: ['img', 'style', 'form', 'input'] });
+}
 
 export function renderMarkdown(text: string) {
   return DOMPurify.sanitize(markdown.parse(text, { async: false }));
