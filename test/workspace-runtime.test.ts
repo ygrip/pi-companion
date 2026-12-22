@@ -272,3 +272,35 @@ test('full outbox refuses the 31st send before touching the socket and keeps the
   assert.equal(store.sendMessage('s', 'socket failed', 'followUp'), false);
   assert.equal(store.outbox.length, 29);
 });
+
+test('reconnect reconciles late observed receipts for timed-out unconfirmed messages without resending', async () => {
+  const { Companion } = await import(dataModule(source));
+  const store = new Companion();
+  store.sessions = [{ id: 's', status: 'idle', remoteEnabled: true }];
+  store.connection = 'online';
+  const sent: any[] = [];
+  store.live.send = (data: string) => { sent.push(JSON.parse(data)); return true; };
+
+  assert.equal(store.sendMessage('s', 'deliver while offline', 'followUp'), true);
+  const requestId = sent[0].requestId;
+  assert.equal(sent.length, 1);
+
+  // Disconnect before any receipt arrives, then timeout marks the entry unconfirmed.
+  store.connection = 'offline';
+  store.expireSending(requestId);
+  assert.deepEqual(store.outbox.map((entry: any) => [entry.id, entry.status]), [[requestId, 'unconfirmed']]);
+
+  // Delivery completes on the computer while this browser is offline.
+  const queried: string[] = [];
+  store.request = async (path: string) => {
+    queried.push(path);
+    return [{ requestId, status: 'observed' }];
+  };
+
+  // Reconnect reconciles unconfirmed entries against daemon receipts and never resends.
+  store.connection = 'online';
+  await store.reconcileOutbox();
+  assert.deepEqual(queried, ['/api/sessions/s/submissions']);
+  assert.deepEqual(store.outbox, []);
+  assert.equal(sent.length, 1);
+});

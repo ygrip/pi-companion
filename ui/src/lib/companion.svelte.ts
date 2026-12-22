@@ -1,5 +1,5 @@
 import { reduceBridgeMessage, replayActivity, type ActivityEntry } from './activity.ts';
-import { addPending, applyAccepted, applyDelivery, hasOutboxCapacity, isWaiting, reconcile, removePending, restorePending, type DeliverAs, type Delivery, type PendingMessage } from './outbox.ts';
+import { addPending, applyAccepted, applyDelivery, hasOutboxCapacity, needsReconcile, reconcile, removePending, restorePending, type DeliverAs, type Delivery, type PendingMessage } from './outbox.ts';
 import { sortSessions } from './format.ts';
 import { retainUsageSnapshots, type UsageSnapshot } from './usage.ts';
 import { toasts } from './toast.svelte.ts';
@@ -644,13 +644,13 @@ class Companion {
   }
 
   private async reconcileOutbox() {
-    const waiting = new Set(this.outbox.filter(item => isWaiting(item.status)).map(item => item.sessionId));
-    await Promise.all([...waiting].map(async sessionId => {
+    const sessions = new Set(this.outbox.filter(item => needsReconcile(item.status)).map(item => item.sessionId));
+    await Promise.all([...sessions].map(async sessionId => {
       try {
         const receipts = await this.request<Delivery[]>('/api/sessions/' + encodeURIComponent(sessionId) + '/submissions');
         if (Array.isArray(receipts)) this.setOutbox(reconcile(this.outbox, sessionId, receipts));
       } catch {
-        // Unreachable for this session: keep waiting and try again on the next connect.
+        // Unreachable for this session: keep unresolved entries and try again on the next connect.
       }
     }));
   }

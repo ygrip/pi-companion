@@ -29,6 +29,10 @@ export function isWaiting(status: PendingStatus) {
   return status === 'sending' || status === 'dispatched' || status === 'queued';
 }
 
+export function needsReconcile(status: PendingStatus) {
+  return isWaiting(status) || status === 'unconfirmed';
+}
+
 function isSettled(status: DeliveryStatus) {
   return status === 'observed';
 }
@@ -86,14 +90,14 @@ export function applyAccepted(list: PendingMessage[], id: string) {
   return applyDelivery(list, { requestId: id, status: 'observed' });
 }
 
-/** After a reconnect, the daemon's receipts decide what is still waiting. */
+/** After a reconnect, the daemon's receipts decide what is still waiting or unconfirmed. */
 export function reconcile(list: PendingMessage[], sessionId: string, receipts: Delivery[]) {
   let next = list;
   for (const item of list) {
-    if (item.sessionId !== sessionId || !isWaiting(item.status)) continue;
+    if (item.sessionId !== sessionId || !needsReconcile(item.status)) continue;
     const receipt = receipts.find(candidate => candidate.requestId === item.id);
     if (receipt) next = applyDelivery(next, receipt);
-    else next = applyDelivery(next, { requestId: item.id, status: 'unconfirmed', message: NO_RECORD });
+    else if (isWaiting(item.status)) next = applyDelivery(next, { requestId: item.id, status: 'unconfirmed', message: NO_RECORD });
   }
   return next;
 }

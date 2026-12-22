@@ -53,3 +53,27 @@ test('outbox never evicts unresolved or recoverable drafts at capacity', () => {
   assert.equal(admitted[0].id, 'rejected-0');
   assert.equal(admitted.at(-1)?.id, 'next');
 });
+
+test('reconcile applies authoritative late receipts to unconfirmed entries without overwriting missing timeout notes', () => {
+  const timedOut: PendingMessage = { ...item('late-ok', 'unconfirmed'), message: 'The computer did not answer.' };
+  const stillMissing: PendingMessage = { ...item('still-missing', 'unconfirmed'), message: 'Timed out earlier.' };
+  const lateRejected: PendingMessage = { ...item('late-no', 'unconfirmed'), message: 'Timed out earlier.' };
+  const alreadyFinal: PendingMessage = { ...item('final', 'rejected'), message: 'busy' };
+  const list = reconcile(
+    [timedOut, stillMissing, lateRejected, alreadyFinal],
+    's',
+    [
+      { requestId: 'late-ok', status: 'observed' },
+      { requestId: 'late-no', status: 'rejected', message: 'session stopped' },
+      { requestId: 'final', status: 'observed' }
+    ]
+  );
+  assert.deepEqual(
+    list.map(entry => [entry.id, entry.status, entry.message]),
+    [
+      ['still-missing', 'unconfirmed', 'Timed out earlier.'],
+      ['late-no', 'rejected', 'session stopped'],
+      ['final', 'rejected', 'busy']
+    ]
+  );
+});
