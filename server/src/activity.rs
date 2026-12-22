@@ -33,6 +33,7 @@ impl ActivityLog {
             // Original time, so a replayed feed shows when things happened, not when it loaded.
             object.entry("at").or_insert_with(|| json!(now_ms()));
         }
+        self.drop_superseded_progress(&message);
         if !self.merge_delta(&message, seq) {
             self.messages.push_back(message.clone());
             while self.messages.len() > MAX_MESSAGES {
@@ -40,6 +41,18 @@ impl ActivityLog {
             }
         }
         message
+    }
+
+    /// Only the latest partial output of a running tool is worth keeping.
+    fn drop_superseded_progress(&mut self, message: &Value) {
+        let event = message.get("event").and_then(Value::as_str);
+        if !matches!(event, Some("tool.progress" | "tool.end")) {
+            return;
+        }
+        let call = message.pointer("/payload/toolCallId");
+        self.messages.retain(|earlier| {
+            earlier.get("event").and_then(Value::as_str) != Some("tool.progress") || earlier.pointer("/payload/toolCallId") != call
+        });
     }
 
     /// Fold a streaming text delta into the previous delta of the same kind.

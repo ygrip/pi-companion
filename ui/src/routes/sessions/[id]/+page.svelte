@@ -22,7 +22,7 @@
   import { prettify, renderMarkdown } from '#lib/markdown.ts';
   import { errorMessage, toasts } from '#lib/toast.svelte.ts';
   import type { ActivityEntry } from '#lib/activity.ts';
-  import { fileReplacements, groupActivity, isFileChange } from '#lib/session-activity.ts';
+  import { fileReplacements, groupActivity, isFileChange, durationLabel, type ActivityRow } from '#lib/session-activity.ts';
   import { isShellTool, shellLabel } from '#lib/shell-activity.ts';
   import type { TempFile } from '#lib/types.ts';
   import { attachmentPrompt, canPreviewAttachment, validateAttachment } from '#lib/attachments.ts';
@@ -857,7 +857,9 @@
               {#if feed.length === 0}
                 <p class="line dim"><span class="glyph">#</span><span>Waiting for Pi. Replies, tool calls and questions stream here.</span></p>
               {:else}
-                {#snippet activityRow(entry: ActivityEntry, index: number)}
+                {#snippet activityRow(row: ActivityRow)}
+                    {@const entry = row.entry}
+                    {@const index = row.index}
                     {@const liveThought = entry.kind === 'thinking' && index === feed.length - 1 && session.status === 'active'}
                     <li class="line {entry.kind} {entry.status ?? ''}" class:live-thought={liveThought}>
                       <span class="glyph" aria-hidden="true">{glyph[entry.kind]}</span>
@@ -873,10 +875,18 @@
                             {:else}
                               <b>{entry.title}</b>
                             {/if}
+                            {#if entry.durationMs !== undefined}<span class="range">{durationLabel(entry.durationMs)}</span>{/if}
                             {#if entry.status === 'running'}<span class="state run">running</span>
                             {:else if entry.status === 'ok'}<span class="state ok">ok</span>
                             {:else if entry.status === 'error'}<span class="state err">failed</span>{/if}
                           </div>
+                          {#if entry.progress}<pre class="tool-progress">{entry.progress}</pre>{/if}
+                          {#if row.children.length}
+                            <details class="nested-calls" open={entry.status !== 'ok' || row.children.some(child => child.entry.status === 'error')}>
+                              <summary>{row.children.length} nested {row.children.length === 1 ? 'call' : 'calls'}{#if row.children.some(child => child.entry.status === 'error')} · {row.children.filter(child => child.entry.status === 'error').length} failed{/if}</summary>
+                              <ol>{#each row.children as child (child.entry.id)}{@render activityRow(child)}{/each}</ol>
+                            </details>
+                          {/if}
                           {#if summary.kind === 'command' && parts.result}
                             {@const lines = lineCount(parts.result)}
                             <details class="out" open={entry.status === 'error'}>
@@ -958,10 +968,10 @@
                   {#each activityGroups as group (group.id)}
                     {#if group.routine}
                       <li class="routine-activity"><details><summary>Agent activity · {group.rows.length} {group.rows.length === 1 ? 'event' : 'events'}</summary>
-                        <ol>{#each group.rows as row (row.entry.id)}{@render activityRow(row.entry, row.index)}{/each}</ol>
+                        <ol>{#each group.rows as row (row.entry.id)}{@render activityRow(row)}{/each}</ol>
                       </details></li>
                     {:else}
-                      {@render activityRow(group.rows[0].entry, group.rows[0].index)}
+                      {@render activityRow(group.rows[0])}
                     {/if}
                   {/each}
                 </ol>
@@ -2242,4 +2252,8 @@
     .track::after { width: 10px; height: 10px; }
     .toggle input:checked + .track::after { translate: 8px 0; }
   }
+  .nested-calls { margin-top: 4px; min-width: 0; }
+  .nested-calls > summary { cursor: pointer; color: var(--text-3); font-size: 12px; }
+  .nested-calls ol { margin: 4px 0 0; padding-left: 8px; border-left: 1px solid var(--border); list-style: none; }
+  .tool-progress { max-height: 8em; overflow: auto; color: var(--text-2); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

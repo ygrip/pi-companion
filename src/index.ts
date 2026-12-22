@@ -4,6 +4,7 @@ import { formatAnswers, toQuestions } from "./ask.js";
 import { CompanionBridge } from "./bridge.js";
 import { goalEvent, goalToolFailed } from "./goal-activity.ts";
 import { completedCompaction, failedCompaction } from "./compaction.ts";
+import { ToolProgress } from "./tool-progress.ts";
 import { adminHttpUrl, ensureDaemon } from "./daemon.js";
 import { ProviderQuotaPoller, providerError } from "./provider-status.ts";
 import { automationTool, executeAutomation, type AutomationParams } from "./automation.ts";
@@ -220,19 +221,29 @@ export default function companionExtension(pi: ExtensionAPI) {
     // Publish a relayed question before anything else so the companion shows it immediately.
     bridge.toolDialogs.start(event.toolName, event.toolCallId, event.args);
     bridge.beginBackgroundOutputRequest(event.toolCallId, event.toolName, event.args);
-    bridge.emit("tool.start", { toolCallId: event.toolCallId, toolName: event.toolName, args: summarize(event.args), input: toolInput(event.args) });
+    bridge.emit("tool.start", {
+      toolCallId: event.toolCallId, toolName: event.toolName, args: summarize(event.args), input: toolInput(event.args),
+      // Set for calls another tool made, such as a codemode script.
+      parentToolCallId: event.parentToolCallId
+    });
   });
+  const toolProgress = new ToolProgress();
   pi.on("tool_execution_update", event => {
     bridge.ingestBackgroundWork(event.toolName, event.partialResult?.details);
+    const text = toolProgress.next(event.toolCallId, event.partialResult);
+    if (text) bridge.emit("tool.progress", { toolCallId: event.toolCallId, parentToolCallId: event.parentToolCallId, text });
   });
   pi.on("tool_execution_end", (event, ctx) => {
     bridge.setContext(ctx);
     bridge.toolDialogs.end(event.toolCallId);
     bridge.finishBackgroundOutputRequest(event.toolCallId, event.result, event.isError);
     bridge.ingestBackgroundWork(event.toolName, event.result?.details);
+    toolProgress.finish(event.toolCallId);
     bridge.emit("tool.end", {
       toolCallId: event.toolCallId,
       toolName: event.toolName,
+      parentToolCallId: event.parentToolCallId,
+      durationMs: (event as { durationMs?: number }).durationMs,
       isError: event.isError || goalToolFailed(event.toolName, event.result?.details),
       result: /(?:^|[._])(?:bash|shell|run|execute|terminal|jar_shell)$/.test(event.toolName.toLowerCase())
         ? shellOutput(resultText(event.result)) : summarize(resultText(event.result), 1200)

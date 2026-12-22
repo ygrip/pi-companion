@@ -8,6 +8,11 @@ export type ActivityEntry = {
   status?: 'running' | 'ok' | 'error';
   toolCallId?: string;
   input?: Record<string, unknown>;
+  /** The tool call that made this one, for calls made by a script. */
+  parentToolCallId?: string;
+  durationMs?: number;
+  /** Latest partial output while running. */
+  progress?: string;
   at: number;
 };
 
@@ -71,6 +76,59 @@ function compactionEntry(payload: any): ActivityEntry | undefined {
   return entry(kind, title, lines.join('\n'));
 }
 
+function toolIndex(entries: ActivityEntry[], toolCallId: unknown) {
+  if (typeof toolCallId !== 'string') return -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].kind === 'tool' && entries[i].toolCallId === toolCallId) return i;
+  }
+  return -1;
+}
+
+function updateTool(entries: ActivityEntry[], toolCallId: unknown, change: (current: ActivityEntry) => ActivityEntry) {
+  const index = toolIndex(entries, toolCallId);
+  if (index === -1) return entries;
+  const changed = change(entries[index]);
+  if (changed === entries[index]) return entries;
+  const next = [...entries];
+  next[index] = changed;
+  return next;
+}
+
+/** Fields that only newer bridges send; older events simply leave them out. */
+function nesting(payload: any): Partial<ActivityEntry> {
+  const extra: Partial<ActivityEntry> = {};
+  if (typeof payload.parentToolCallId === 'string') extra.parentToolCallId = payload.parentToolCallId;
+  if (typeof payload.durationMs === 'number') extra.durationMs = payload.durationMs;
+  return extra;
+}
+
+function startTool(entries: ActivityEntry[], payload: any) {
+  let input: Record<string, unknown> | undefined;
+  if (payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input)) input = payload.input;
+  const started = { title: String(payload.toolName ?? 'tool'), input, ...nesting(payload) };
+  const index = toolIndex(entries, payload.toolCallId);
+  // The end can arrive first; keep its outcome and add what the start knows.
+  if (index !== -1) return updateTool(entries, payload.toolCallId, current => ({ ...current, ...started }));
+  return cap([
+    ...entries,
+    entry('tool', started.title, String(payload.args ?? ''), { status: 'running', toolCallId: payload.toolCallId, ...started })
+  ]);
+}
+
+function endTool(entries: ActivityEntry[], payload: any) {
+  let status: ActivityEntry['status'] = 'ok';
+  if (payload.isError) status = 'error';
+  const result = String(payload.result ?? '');
+  if (toolIndex(entries, payload.toolCallId) === -1) {
+    return cap([...entries, entry('tool', String(payload.toolName ?? 'tool'), result, { status, toolCallId: payload.toolCallId, ...nesting(payload) })]);
+  }
+  return updateTool(entries, payload.toolCallId, current => {
+    let body = current.body;
+    if (result) body = [current.body, result].filter(Boolean).join('\n→ ');
+    return { ...current, status, body, progress: undefined, ...nesting(payload) };
+  });
+}
+
 function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
   if (message?.type === 'error') return cap([...entries, entry('error', 'Something went wrong', String(message.message ?? ''))]);
   if (message?.type !== 'event') return entries;
@@ -86,34 +144,15 @@ function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
       }
       return cap([...entries, entry(kind, kind === 'thinking' ? 'Thinking' : 'Pi', String(payload.delta ?? ''))]);
     }
-    case 'tool.start': {
-      const input = payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input)
-        ? payload.input as Record<string, unknown>
-        : undefined;
-      return cap([
-        ...entries,
-        entry('tool', String(payload.toolName ?? 'tool'), String(payload.args ?? ''), {
-          status: 'running',
-          toolCallId: payload.toolCallId,
-          input
-        })
-      ]);
-    }
-    case 'tool.end': {
-      let index = -1;
-      for (let i = entries.length - 1; i >= 0; i--) {
-        if (entries[i].kind === 'tool' && entries[i].toolCallId === payload.toolCallId) { index = i; break; }
-      }
-      const status = payload.isError ? 'error' : 'ok';
-      const result = String(payload.result ?? '');
-      if (index === -1) {
-        return cap([...entries, entry('tool', String(payload.toolName ?? 'tool'), result, { status })]);
-      }
-      const next = [...entries];
-      const current = next[index];
-      next[index] = { ...current, status, body: result ? current.body + (current.body ? '\n→ ' : '') + result : current.body };
-      return next;
-    }
+    case 'tool.start':
+      return startTool(entries, payload);
+    case 'tool.progress':
+      return updateTool(entries, payload.toolCallId, current => {
+        if (current.status !== 'running' || typeof payload.text !== 'string') return current;
+        return { ...current, progress: payload.text };
+      });
+    case 'tool.end':
+      return endTool(entries, payload);
     case 'command.notice':
       return typeof payload.text === 'string' && payload.text.trim()
         ? cap([...entries, entry('notice', 'Pi command', payload.text.slice(0, 2048))]) : entries;

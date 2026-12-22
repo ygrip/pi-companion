@@ -21,6 +21,19 @@ function fixtureExtension(pi: any) {
       return { content: [{ type: 'text', text: 'slow done' }], details: {} };
     }
   });
+  const leaf = (name: string, run: () => string) => pi.registerTool({
+    name, label: name, description: name, parameters: Type.Object({}),
+    async execute() { return { content: [{ type: 'text', text: run() }], details: {} }; }
+  });
+  leaf('succeeds', () => 'fine');
+  leaf('always_fails', () => { throw new Error('boom'); });
+  pi.registerTool({
+    name: 'orchestrate', label: 'Orchestrate', description: 'Calls two tools', parameters: Type.Object({}),
+    async execute(_id: string, _params: unknown, _signal: AbortSignal, _update: unknown, ctx: any) {
+      await Promise.all([ctx.executeTool('succeeds', {}), ctx.executeTool('always_fails', {})]);
+      return { content: [{ type: 'text', text: 'script done' }], details: {} };
+    }
+  });
   pi.registerCommand('fixture-command', { description: 'Fixture', handler: async () => { commandRuns += 1; } });
   pi.on('input', (event: { text: string }) => {
     if (event.text === 'swallow me') return { action: 'handled' };
@@ -128,4 +141,18 @@ test('a message dequeued back to the editor without an abort becomes unconfirmed
   pi().session.clearQueue();
   await waitForStatus('dequeued-1', 'unconfirmed');
   releaseTool();
+});
+
+test('calls a script makes are reported under it with their own outcome and duration', async () => {
+  pi().faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('orchestrate', {}, { id: 'script-1' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('done')
+  ]);
+  await pi().session.prompt('run the script');
+  await waitFor(() => pi().events('tool.end').some(event => event.toolCallId === 'script-1'), 'the script to end');
+  const children = pi().events('tool.end').filter(event => event.parentToolCallId === 'script-1');
+  assert.deepEqual(children.map(event => [event.toolName, event.isError]).sort(), [['always_fails', true], ['succeeds', false]]);
+  for (const child of children) assert.equal(typeof child.durationMs, 'number');
+  assert.equal(pi().events('tool.start').filter(event => event.parentToolCallId === 'script-1').length, 2);
+  assert.equal(pi().events('tool.end').find(event => event.toolCallId === 'script-1').parentToolCallId, undefined);
 });
