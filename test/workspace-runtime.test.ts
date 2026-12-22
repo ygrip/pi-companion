@@ -106,6 +106,8 @@ test('actual connection store preserves pairing/drafts safety and handles recove
     diffReply(first, 'old response');
     assert.equal(store.diffs.workspace.loading, true, 'superseded responses cannot replace the current selection');
     diffReply(second, 'current response');
+    diffReply(second, 'repeated response');
+    diffReply('never-asked', 'another tab');
     assert.equal(store.diffs.workspace.text, 'current response');
     assert.equal(store.diffs.workspace.loading, false);
     replacement.onmessage?.({ data: JSON.stringify({ type: 'session.update', sessionId: 'archived', patch: { remoteEnabled: false } }) });
@@ -242,7 +244,8 @@ test('git.diff errors are recorded inline without repeating error toasts', async
   const { toasts } = await import(toast);
   const store = new Companion();
   const before = toasts.items.length;
-  store.handleBridge('s', { type: 'git.diff', staged: false, error: 'Not a Git repository.' });
+  store.diffRequests.set('s', 'request-1');
+  store.handleBridge('s', { type: 'git.diff', requestId: 'request-1', staged: false, error: 'Not a Git repository.' });
   assert.equal(store.diffs.s.error, 'Not a Git repository.');
   assert.equal(store.diffs.s.loading, false);
   assert.equal(toasts.items.length, before);

@@ -85,3 +85,33 @@ async fn replacing_a_live_bridge_socket_settles_its_waiting_messages() {
     let receipts: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(receipts[0]["status"], "unconfirmed");
 }
+
+async fn request_preview(browser: &mut Ws, pi: &mut Ws, request_id: &str) -> Value {
+    let command = json!({ "type": "git_diff", "requestId": request_id, "reveal": "secrets.txt" });
+    send_json(browser, json!({ "sessionId": "s1", "command": command })).await;
+    next_matching(pi, |v| v["type"] == "command").await["command"]["requestId"].clone()
+}
+
+#[tokio::test]
+async fn a_diff_preview_reaches_only_the_connection_that_asked_for_it() {
+    let state = test_state();
+    let addr = serve(local_router(state.clone())).await;
+    let mut first = ws_connect(addr, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    let mut second = ws_connect(addr, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    let mut pi = bridge(addr, "s1", false).await;
+    next_matching(&mut first, |v| v["type"] == "session.register").await;
+    next_matching(&mut second, |v| v["type"] == "session.register").await;
+
+    // Both browsers happen to use the same id; the daemon tells them apart.
+    let first_id = request_preview(&mut first, &mut pi, "preview-1").await;
+    let second_id = request_preview(&mut second, &mut pi, "preview-1").await;
+    assert_ne!(first_id, second_id);
+    send_json(&mut pi, json!({ "type": "git.diff", "requestId": first_id, "diff": "for the first" })).await;
+    send_json(&mut pi, json!({ "type": "git.diff", "requestId": second_id, "diff": "for the second" })).await;
+
+    for (browser, expected) in [(&mut first, "for the first"), (&mut second, "for the second")] {
+        let reply = next_matching(browser, |v| v["message"]["type"] == "git.diff").await;
+        assert_eq!(reply["message"]["diff"], expected);
+        assert_eq!(reply["message"]["requestId"], "preview-1");
+    }
+}

@@ -488,7 +488,9 @@ class Companion {
     }
     if (inner.type === 'git.diff') {
       const expected = this.diffRequests.get(sessionId);
-      if (expected && inner.requestId && inner.requestId !== expected) return;
+      // Only the answer to the request still waiting is shown; anything else is stale.
+      if (!expected || inner.requestId !== expected) return;
+      this.diffRequests.delete(sessionId);
       this.clearDiffTimer(sessionId);
       const error = typeof inner.error === 'string' ? inner.error : undefined;
       const previous = this.diffs[sessionId];
@@ -551,6 +553,7 @@ class Companion {
   }
 
   private failPendingDiff(sessionId: string, error: string) {
+    this.diffRequests.delete(sessionId);
     this.clearDiffTimer(sessionId);
     const pending = this.diffs[sessionId];
     if (pending?.loading) this.diffs = { ...this.diffs, [sessionId]: { ...pending, loading: false, error } };

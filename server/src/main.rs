@@ -1,4 +1,5 @@
 mod activity;
+mod diff_routes;
 mod receipts;
 mod usage;
 mod automation;
@@ -86,6 +87,7 @@ struct AppState {
     usage: Arc<Mutex<usage::Store>>,
     /// Delivery status of browser messages; lock after sessions.
     receipts: Arc<Mutex<receipts::Store>>,
+    diff_routes: Arc<Mutex<diff_routes::DiffRoutes>>,
     /// Expiring tokens for proxied localhost servers (see bridge.rs).
     bridge: Arc<Mutex<bridge::Registry>>,
     bridge_client: bridge::BridgeClient,
@@ -126,6 +128,7 @@ impl AppState {
             activity: Arc::new(RwLock::new(activity::ActivityStore::default())),
             usage: Arc::new(Mutex::new(usage::Store::default())),
             receipts: Arc::new(Mutex::new(receipts::Store::default())),
+            diff_routes: Arc::default(),
             bridge: Arc::new(Mutex::new(bridge::Registry::default())),
             bridge_client: bridge::new_client(),
             bridge_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_CONCURRENT_RELAYS)),
@@ -1221,7 +1224,7 @@ async fn browser_socket(socket: WebSocket, state: AppState, device_id: Option<St
                 Some(Ok(Message::Text(text))) => {
                     last_received = tokio::time::Instant::now();
                     let owner = device_id.as_deref().unwrap_or(LOCAL_OWNER);
-                    if let Some(receipt) = forward_device_command(&state, &text, remote, owner).await {
+                    if let Some(receipt) = forward_device_command(&state, &text, remote, owner, &receipt_tx).await {
                         // Do not turn one slow tab into an unbounded queue or
                         // silently drop a receipt on an otherwise live socket.
                         if receipt_tx.try_send(receipt).is_err() { break; }
@@ -1255,14 +1258,15 @@ const LOCAL_OWNER: &str = "local";
 
 #[cfg(test)]
 async fn forward_browser_command(state: &AppState, text: &str, remote: bool) -> Option<Value> {
-    forward_device_command(state, text, remote, LOCAL_OWNER).await
+    let (reply, _replies) = mpsc::channel(1);
+    forward_device_command(state, text, remote, LOCAL_OWNER, &reply).await
 }
 
 fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
-async fn forward_device_command(state: &AppState, text: &str, remote: bool, owner: &str) -> Option<Value> {
+async fn forward_device_command(state: &AppState, text: &str, remote: bool, owner: &str, reply: &mpsc::Sender<Value>) -> Option<Value> {
     let envelope = serde_json::from_str::<BrowserEnvelope>(text).ok()?;
     if envelope.request_id.as_ref().is_some_and(|id| {
         id.is_empty() || id.len() > 128
@@ -1320,6 +1324,9 @@ async fn forward_device_command(state: &AppState, text: &str, remote: bool, owne
         return receipt(false);
     };
     let mut command = serde_json::json!({ "type": "command", "command": envelope.command.clone() });
+    if command_type == Some("git_diff") {
+        state.diff_routes.lock().await.open(&envelope.session_id, &mut command["command"], reply, remote);
+    }
     if let Some(ref request_id) = envelope.request_id {
         command["requestId"] = Value::String(request_id.clone());
     }
@@ -1361,6 +1368,14 @@ async fn record_submissions(state: &AppState, session_id: &str, submissions: Opt
         let message = log.record(session_id, entry);
         broadcast(state, serde_json::json!({ "type": "bridge.event", "sessionId": session_id, "message": message }));
     }
+}
+
+/// A diff answers one request, so it goes to that connection only. Unrequested ones are dropped.
+async fn reply_with_diff(state: &AppState, session_id: &str, mut diff: Value) {
+    let shared = state.sessions.read().await.get(session_id)
+        .is_some_and(|session| session.snapshot.get("remoteEnabled").and_then(Value::as_bool) == Some(true));
+    let Some(reply) = state.diff_routes.lock().await.take(session_id, &mut diff, shared) else { return };
+    let _ = reply.try_send(serde_json::json!({ "type": "bridge.event", "sessionId": session_id, "message": diff }));
 }
 
 async fn record_command_result(state: &AppState, session_id: &str, message: &Value) {
@@ -1505,6 +1520,7 @@ async fn bridge_socket(socket: WebSocket, session_id: String, state: AppState) {
                     "error": error
                 }));
             }
+            Some("git.diff") => reply_with_diff(&state, &session_id, value).await,
             _ => {
                 record_command_result(&state, &session_id, &value).await;
                 // Hold the log lock while publishing so seq order matches broadcast order.
