@@ -1,6 +1,7 @@
 mod activity;
 mod diff_routes;
 mod receipts;
+mod submission_ids;
 mod usage;
 mod automation;
 mod assets;
@@ -1165,6 +1166,7 @@ async fn browser_socket(socket: WebSocket, state: AppState, device_id: Option<St
 
     let writer_state = state.clone();
     let remote = device_id.is_some();
+    let owner = device_id.clone().unwrap_or_else(|| LOCAL_OWNER.into());
     let mut send_task = tokio::spawn(async move {
         // Subscribe before prompting the client to refresh: registrations during its
         // initial HTTP fetch must not disappear between the fetch and socket upgrade.
@@ -1190,8 +1192,9 @@ async fn browser_socket(socket: WebSocket, state: AppState, device_id: Option<St
                     if sender.send(Message::Text(receipt.to_string().into())).await.is_err() { break; }
                 }
                 event = events.recv() => match event {
-                    Ok(value) => {
+                    Ok(mut value) => {
                         if remote && !visible_to_device(&writer_state, &value).await { continue; }
+                        submission_ids::localize(&owner, &mut value);
                         if sender.send(Message::Text(value.to_string().into())).await.is_err() { break; }
                     }
                     // A slow tab missed some events; tell it to re-fetch state so nothing it
@@ -1330,6 +1333,9 @@ async fn forward_device_command(state: &AppState, text: &str, remote: bool, owne
     if let Some(ref request_id) = envelope.request_id {
         command["requestId"] = Value::String(request_id.clone());
     }
+    if let Some(request_id) = delivery_id {
+        command["requestId"] = Value::String(submission_ids::internal(owner, request_id));
+    }
     if command_tx.send(command).is_err() {
         forget_delivery(state, owner, &envelope.session_id, delivery_id).await;
         return receipt(false);
@@ -1363,7 +1369,7 @@ async fn record_submissions(state: &AppState, session_id: &str, submissions: Opt
         let kind = if field("deliverAs") == Some("steer") { "steer" } else { "prompt" };
         let command = serde_json::json!({ "type": kind, "text": field("text").unwrap_or_default() });
         let Some(mut entry) = activity::user_message(&command) else { continue };
-        entry["payload"]["requestId"] = Value::from(id);
+        entry["payload"]["requestId"] = Value::from(submission_ids::external(id));
         let mut log = state.activity.write().await;
         let message = log.record(session_id, entry);
         broadcast(state, serde_json::json!({ "type": "bridge.event", "sessionId": session_id, "message": message }));

@@ -5,6 +5,8 @@
 
 use serde_json::{json, Value};
 
+use crate::submission_ids;
+
 const RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_PER_SESSION: usize = 100;
 const MAX_WAITING_PER_SESSION: usize = 32;
@@ -22,6 +24,8 @@ struct Receipt {
     owner: String,
     session_id: String,
     request_id: String,
+    /// The id Pi knows this submission by.
+    submission_id: String,
     status: String,
     message: Option<String>,
     updated_ms: u64,
@@ -74,6 +78,7 @@ impl Store {
             owner: owner.into(),
             session_id: session_id.into(),
             request_id: request_id.into(),
+            submission_id: submission_ids::internal(owner, request_id),
             status: DISPATCHED.into(),
             message: None,
             updated_ms: now_ms,
@@ -87,12 +92,12 @@ impl Store {
     }
 
     /// Apply what Pi reported. Returns whether the message became observed just now.
-    pub fn report(&mut self, session_id: &str, request_id: &str, status: &str, message: Option<&str>, now_ms: u64) -> bool {
+    pub fn report(&mut self, session_id: &str, submission_id: &str, status: &str, message: Option<&str>, now_ms: u64) -> bool {
         if status == DISPATCHED || status == QUEUED {
-            self.adopt(session_id, request_id, status, now_ms);
+            self.adopt(session_id, submission_id, status, now_ms);
         }
         let mut newly_observed = false;
-        for receipt in self.receipts.iter_mut().filter(|r| r.session_id == session_id && r.request_id == request_id) {
+        for receipt in self.receipts.iter_mut().filter(|r| r.session_id == session_id && r.submission_id == submission_id) {
             if !receipt.can_become(status) {
                 continue;
             }
@@ -106,15 +111,16 @@ impl Store {
 
     /// A restarted daemon has no receipt for a message Pi still holds. Without one, its later
     /// observation would not reach the feed. No device owns it, so it is never listed.
-    fn adopt(&mut self, session_id: &str, request_id: &str, status: &str, now_ms: u64) {
-        if self.receipts.iter().any(|r| r.session_id == session_id && r.request_id == request_id) {
+    fn adopt(&mut self, session_id: &str, submission_id: &str, status: &str, now_ms: u64) {
+        if self.receipts.iter().any(|r| r.session_id == session_id && r.submission_id == submission_id) {
             return;
         }
         self.make_room(session_id);
         self.receipts.push(Receipt {
             owner: NO_OWNER.into(),
             session_id: session_id.into(),
-            request_id: request_id.into(),
+            request_id: submission_ids::external(submission_id).into(),
+            submission_id: submission_id.into(),
             status: status.into(),
             message: None,
             updated_ms: now_ms,
@@ -122,15 +128,15 @@ impl Store {
     }
 
     /// An older bridge only answers accepted or rejected.
-    pub fn report_result(&mut self, session_id: &str, request_id: &str, status: &str, message: Option<&str>, now_ms: u64) {
+    pub fn report_result(&mut self, session_id: &str, submission_id: &str, status: &str, message: Option<&str>, now_ms: u64) {
         if status == "rejected" {
-            self.report(session_id, request_id, "rejected", message, now_ms);
+            self.report(session_id, submission_id, "rejected", message, now_ms);
             return;
         }
         let still_dispatched = self.receipts.iter()
-            .any(|r| r.session_id == session_id && r.request_id == request_id && r.status == DISPATCHED);
+            .any(|r| r.session_id == session_id && r.submission_id == submission_id && r.status == DISPATCHED);
         if status == "accepted" && still_dispatched {
-            self.report(session_id, request_id, OBSERVED, message, now_ms);
+            self.report(session_id, submission_id, OBSERVED, message, now_ms);
         }
     }
 
@@ -184,6 +190,7 @@ impl Store {
 mod tests {
     use super::*;
 
+
     fn status(store: &mut Store, owner: &str, id: &str) -> Value {
         store.list(owner, "s", 10).into_iter().find(|r| r["requestId"] == id).map(|r| r["status"].clone()).unwrap_or(Value::Null)
     }
@@ -202,12 +209,12 @@ mod tests {
     fn observation_is_reported_once_and_final_outcomes_stay() {
         let mut store = Store::default();
         store.admit("phone", "s", "a", 1);
-        store.report("s", "a", "queued", None, 2);
-        store.report_result("s", "a", "accepted", None, 3);
+        store.report("s", &submission_ids::internal("phone", "a"), "queued", None, 2);
+        store.report_result("s", &submission_ids::internal("phone", "a"), "accepted", None, 3);
         assert_eq!(status(&mut store, "phone", "a"), "queued");
-        assert!(store.report("s", "a", "observed", None, 4));
-        assert!(!store.report("s", "a", "observed", None, 5));
-        store.report("s", "a", "cancelled", None, 6);
+        assert!(store.report("s", &submission_ids::internal("phone", "a"), "observed", None, 4));
+        assert!(!store.report("s", &submission_ids::internal("phone", "a"), "observed", None, 5));
+        store.report("s", &submission_ids::internal("phone", "a"), "cancelled", None, 6);
         assert_eq!(status(&mut store, "phone", "a"), "observed");
     }
 
@@ -217,7 +224,7 @@ mod tests {
         store.admit("phone", "s", "a", 1);
         store.disconnected("s", 2);
         assert_eq!(status(&mut store, "phone", "a"), "unconfirmed");
-        assert!(store.report("s", "a", "observed", None, 3));
+        assert!(store.report("s", &submission_ids::internal("phone", "a"), "observed", None, 3));
     }
 
     #[test]

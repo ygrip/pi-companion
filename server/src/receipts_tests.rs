@@ -23,22 +23,22 @@ async fn a_repeated_request_is_dispatched_once_and_shown_once_after_pi_takes_it(
     next_matching(&mut browser, |v| v["type"] == "session.update").await;
 
     send_json(&mut browser, prompt("submission-1")).await;
-    next_matching(&mut pi, |v| v["type"] == "command").await;
+    let held = next_matching(&mut pi, |v| v["type"] == "command").await["requestId"].as_str().unwrap().to_string();
     assert!(state.activity.read().await.snapshot("s1")["messages"].as_array().unwrap().is_empty(), "no message before Pi takes it");
 
     send_json(&mut browser, prompt("submission-1")).await;
     let replay = next_matching(&mut browser, |v| v["type"] == "command.receipt" && !v["delivery"].is_null()).await;
     assert_eq!(replay["delivery"]["status"], "dispatched");
 
-    send_json(&mut pi, submissions("submission-1", "queued")).await;
-    send_json(&mut pi, submissions("submission-1", "observed")).await;
+    send_json(&mut pi, submissions(&held, "queued")).await;
+    send_json(&mut pi, submissions(&held, "observed")).await;
     let shown = next_matching(&mut browser, |v| v["type"] == "bridge.event").await;
     assert_eq!(shown["message"]["payload"]["requestId"], "submission-1");
-    send_json(&mut pi, submissions("submission-1", "observed")).await;
+    send_json(&mut pi, submissions(&held, "observed")).await;
     // A command for Pi after the replays proves neither replay reached it.
     send_json(&mut browser, prompt("submission-2")).await;
     let next = next_matching(&mut pi, |v| v["type"] == "command").await;
-    assert_eq!(next["requestId"], "submission-2");
+    assert_eq!(next["requestId"], submission_ids::internal(LOCAL_OWNER, "submission-2"));
     assert_eq!(state.activity.read().await.snapshot("s1")["messages"].as_array().unwrap().len(), 1);
 
     pi.close(None).await.unwrap();
@@ -114,4 +114,32 @@ async fn a_diff_preview_reaches_only_the_connection_that_asked_for_it() {
         assert_eq!(reply["message"]["diff"], expected);
         assert_eq!(reply["message"]["requestId"], "preview-1");
     }
+}
+
+#[tokio::test]
+async fn two_devices_using_the_same_id_keep_separate_submissions() {
+    let state = test_state();
+    let addr = serve(local_router(state.clone())).await;
+    let mut pi = bridge(addr, "s1", true).await;
+    let (reply, _replies) = mpsc::channel(1);
+    let text = prompt("submission-1").to_string();
+
+    let mut held = Vec::new();
+    for owner in ["phone", "tablet"] {
+        forward_device_command(&state, &text, true, owner, &reply).await;
+        let command = next_matching(&mut pi, |v| v["type"] == "command").await;
+        held.push(command["requestId"].as_str().unwrap().to_string());
+        let retry = forward_device_command(&state, &text, true, owner, &reply).await.unwrap();
+        assert_eq!(retry["delivery"]["requestId"], "submission-1", "a retry is answered, not dispatched again");
+    }
+    assert_ne!(held[0], held[1]);
+
+    record_submissions(&state, "s1", submissions(&held[0], "observed").pointer("/session/submissions")).await;
+    assert_eq!(state.receipts.lock().await.list("phone", "s1", now_millis())[0]["status"], "observed");
+    assert_eq!(state.receipts.lock().await.list("tablet", "s1", now_millis())[0]["status"], "dispatched");
+
+    let mut event = json!({ "type": "session.update", "patch": { "submissions": [{ "id": held[0] }, { "id": held[1] }] } });
+    submission_ids::localize("phone", &mut event);
+    assert_eq!(event["patch"]["submissions"][0]["id"], "submission-1");
+    assert_eq!(event["patch"]["submissions"][1]["id"], held[1].as_str());
 }

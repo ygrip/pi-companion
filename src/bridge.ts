@@ -16,8 +16,8 @@ import { normalizeTasks, sessionTasks } from "./session-tasks.js";
 import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY, type TitleUsage } from "./title.js";
 import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile, ThinkingLevel } from "./protocol.js";
 
-/** The same correlation ID rule as the daemon applies to browser commands. */
-const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** Browser ids are up to 128 characters; the daemon puts a 17 character owner tag before them. */
+const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
 
 function isRequestId(id: string | undefined): id is string {
   return id !== undefined && REQUEST_ID.test(id);
