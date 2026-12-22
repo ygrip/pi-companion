@@ -47,7 +47,12 @@ function submissions(): Array<{ id: string; status: string; message?: string }> 
 }
 const statusOf = (id: string) => submissions().find(item => item.id === id)?.status;
 const waitForStatus = (id: string, status: string) => waitFor(() => statusOf(id) === status, `${id} to be ${status}`);
-const userMessages = () => pi().events('user.message').map(event => event.requestId);
+/** Order in which submissions first became observed, as the daemon would add them to the feed. */
+function userMessages() {
+  const observed = pi().framesOfType('session.update').flatMap(frame => frame.session.submissions ?? [])
+    .filter((item: { status: string }) => item.status === 'observed');
+  return [...new Set(observed.map((item: { id: string }) => item.id))];
+}
 
 async function startBusyRun() {
   pi().faux.setResponses([

@@ -23,6 +23,8 @@ mod archive_tests;
 mod automation_tests;
 #[path = "bridge_tests.rs"]
 mod bridge_tests;
+#[path = "receipts_tests.rs"]
+mod receipts_tests;
 #[path = "usage_tests.rs"]
 mod usage_tests;
 

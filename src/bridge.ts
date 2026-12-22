@@ -521,11 +521,17 @@ export class CompanionBridge implements AskChannel {
   }
 
   private publishSubmission(submission: Submission) {
+    this.sendSubmissions();
+    this.answerSubmission(submission);
+  }
+
+  /** The daemon turns newly observed entries into feed messages, so no event is emitted here. */
+  private sendSubmissions() {
     this.snapshot.submissions = this.submissions.list();
     this.send({ type: "session.update", session: { submissions: this.snapshot.submissions } });
-    if (submission.status === "observed") {
-      this.emit("user.message", { title: submission.deliverAs === "steer" ? "You · steer" : "You", text: submission.text, requestId: submission.id });
-    }
+  }
+
+  private answerSubmission(submission: Submission) {
     if (submission.status === "observed" || submission.status === "queued") this.receipt(submission.id, "accepted", submission.message);
     if (submission.status === "rejected") this.receipt(submission.id, "rejected", submission.message);
   }
@@ -534,7 +540,8 @@ export class CompanionBridge implements AskChannel {
     // A repeated request is answered from what is already known and never sent twice.
     const known = requestId ? this.submissions.get(requestId) : undefined;
     if (known) {
-      this.publishSubmission(known);
+      this.sendSubmissions();
+      this.answerSubmission(known);
       return;
     }
     if (typeof text !== "string" || !text.trim() || this.compacting) {
