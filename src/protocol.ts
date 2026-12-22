@@ -81,6 +81,22 @@ export type Submission = {
   updatedAt: string;
 };
 
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export type SessionModel = {
+  id: string;
+  provider: string;
+  name: string;
+  /** Pi's note for lists, such as "preset". */
+  label?: string;
+  /** Lower sorts first. */
+  rank?: number;
+  /** In the preferred subset chosen with /scoped-models. */
+  scoped?: boolean;
+  /** Thinking levels this model accepts. */
+  efforts?: ThinkingLevel[];
+};
+
 export type SessionSnapshot = {
   submissions?: Submission[];
   tasks?: SessionTask[];
@@ -94,7 +110,7 @@ export type SessionSnapshot = {
   status: "active" | "idle" | "stopped";
   mainModel?: string | null;
   mainModelProvider?: string | null;
-  availableModels?: { id: string; provider: string; name: string }[];
+  availableModels?: SessionModel[];
   effort?: string | null;
   telemetry?: SessionTelemetry;
   remoteEnabled: boolean;
@@ -131,6 +147,7 @@ export type BrowserCommand =
   | { type: "abort" }
   | { type: "compact"; instructions?: string }
   | { type: "model_select"; modelId: string }
+  | { type: "effort_select"; level: ThinkingLevel }
   | { type: "quota_refresh"; requestId: string }
   | { type: "plan"; text?: string }
   | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string; scope?: "session" | "worktree"; reveal?: string; committed?: boolean; supersedes?: string }

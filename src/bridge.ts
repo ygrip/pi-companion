@@ -8,12 +8,13 @@ import { PopupRelay } from "./popup.js";
 import { BackgroundWorkTracker } from "./background-work.js";
 import { gitChangesError, readGitChanges } from "./git-changes.js";
 import { nativeCommands, splitSlash } from "./remote-commands.ts";
+import { effortLevels, sessionModels } from "./model-catalog.ts";
 import type { CompactionDetails, CompactionOutcome, CompactionUpdate } from "./compaction.ts";
 import { runAsSubmission, SubmissionTracker, type InputObservation } from "./submissions.ts";
 import { sessionChangedPaths } from "./session-changes.js";
 import { normalizeTasks, sessionTasks } from "./session-tasks.js";
 import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY } from "./title.js";
-import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile } from "./protocol.js";
+import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile, ThinkingLevel } from "./protocol.js";
 
 export class CompanionBridge implements AskChannel {
   private pendingPrompt?: string;
@@ -512,6 +513,9 @@ export class CompanionBridge implements AskChannel {
       case "model_select":
         await this.selectModel(command.modelId, message.requestId);
         break;
+      case "effort_select":
+        this.selectEffort(command.level, message.requestId);
+        break;
       case "quota_refresh": {
         if (typeof command.requestId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(command.requestId) || !this.ctx) break;
         const epoch = this.shareEpoch;
@@ -630,9 +634,8 @@ export class CompanionBridge implements AskChannel {
 
   private availableModels(ctx: ExtensionContext) {
     try {
-      return (ctx.modelRegistry?.getAvailable?.() ?? []).slice(0, 500).map(model => ({
-        id: model.id, provider: model.provider, name: model.name
-      }));
+      const scoped = (ctx as ExtensionContext & { scopedModels?: readonly unknown[] }).scopedModels;
+      return sessionModels(ctx.modelRegistry?.getAvailable?.() ?? [], scoped);
     } catch {
       return [];
     }
@@ -669,6 +672,30 @@ export class CompanionBridge implements AskChannel {
       this.receipt(requestId, "accepted", `Model changed to ${model.name}.`);
     } catch {
       this.receipt(requestId, "rejected", "Pi could not select this model. Check provider authentication.");
+    }
+  }
+
+  private selectEffort(level: ThinkingLevel, requestId?: string) {
+    const ctx = this.ctx;
+    if (!ctx || typeof this.pi.setThinkingLevel !== "function") {
+      this.receipt(requestId, "rejected", "This Pi version cannot change the thinking effort from here.");
+      return;
+    }
+    if (!ctx.isIdle() || ctx.hasPendingMessages?.() || this.compacting) {
+      this.receipt(requestId, "rejected", "Wait until Pi is idle and has no queued messages to change the effort.");
+      return;
+    }
+    const supported = effortLevels(ctx.model);
+    if (!supported?.includes(level)) {
+      this.receipt(requestId, "rejected", "The current model does not support that thinking effort.");
+      return;
+    }
+    try {
+      this.pi.setThinkingLevel(level);
+      this.refreshMetadata();
+      this.receipt(requestId, "accepted", `Thinking effort is now ${this.pi.getThinkingLevel?.() ?? level}.`);
+    } catch {
+      this.receipt(requestId, "rejected", "Pi could not change the thinking effort.");
     }
   }
 

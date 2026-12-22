@@ -156,3 +156,13 @@ test('calls a script makes are reported under it with their own outcome and dura
   assert.equal(pi().events('tool.start').filter(event => event.parentToolCallId === 'script-1').length, 2);
   assert.equal(pi().events('tool.end').find(event => event.toolCallId === 'script-1').parentToolCallId, undefined);
 });
+
+test('an unsupported thinking effort is refused and the effective one is reported', async () => {
+  pi().daemon.send({ type: 'command', requestId: 'effort-bad-1', command: { type: 'effort_select', level: 'high' } });
+  const result = await waitFor(() => pi().events('command.result').find(event => event.requestId === 'effort-bad-1'), 'the refusal');
+  assert.equal(result.status, 'rejected', 'the faux model does not reason');
+  pi().daemon.send({ type: 'command', requestId: 'effort-off-1', command: { type: 'effort_select', level: 'off' } });
+  const accepted = await waitFor(() => pi().events('command.result').find(event => event.requestId === 'effort-off-1'), 'the change');
+  assert.equal(accepted.status, 'accepted');
+  assert.match(accepted.message, /now off/);
+});

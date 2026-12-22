@@ -5,6 +5,7 @@
   import ArtifactPreview from '#lib/ArtifactPreview.svelte';
   import BridgePreview from '#lib/BridgePreview.svelte';
   import LocalLinks from '#lib/LocalLinks.svelte';
+  import ModelPicker from '#lib/ModelPicker.svelte';
   import PendingMessages from '#lib/PendingMessages.svelte';
   import { restoreToDraft, type PendingMessage } from '#lib/outbox.ts';
   import { localLinks } from '#lib/local-links.ts';
@@ -207,18 +208,14 @@
   let reviewWorktree = $state<string | undefined>();
   let submitting = $state(false);
   let compactRequest = $state(false);
-  let modelDialog = $state<HTMLDialogElement | null>(null);
-  let modelFilter = $state('');
+  let modelPicker = $state<ModelPicker | null>(null);
   let changingModel = $state(false);
   const modelSupported = $derived(session?.commands?.some(command => command.name === 'model' && command.source === 'native'));
   const canChangeModel = $derived(modelSupported && !readOnly && !ended && !reconnecting && !session?.compacting && !changingModel && session?.status === 'idle' && companion.connection === 'online');
-  const shownModels = $derived((session?.availableModels ?? []).filter(model => `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(modelFilter.trim().toLowerCase())));
   function showModelPicker(fromComposer = false) {
     if (!modelSupported) return;
     menuEl?.removeAttribute('open');
-    modelFilter = '';
-    modelDialog?.showModal();
-    modelDialog?.querySelector('input')?.focus();
+    modelPicker?.open();
     if (fromComposer) {
       prompt = '';
       void tick().then(autosize);
@@ -239,12 +236,26 @@
         toasts.show(result.message ?? 'Could not confirm the model change.', 'error');
         return;
       }
-      modelDialog?.close();
+      modelPicker?.close();
       if (fromComposer && prompt === sentPrompt) {
         prompt = '';
         void tick().then(autosize);
       }
       toasts.show(result.message ?? 'Model changed.', 'success');
+    } finally { if (target === id) changingModel = false; }
+  }
+  async function changeEffort(level: string) {
+    if (!canChangeModel) return;
+    const target = id;
+    changingModel = true;
+    try {
+      const result = await companion.submitCommand(target, { type: 'effort_select', level });
+      if (id !== target || disposed) return;
+      if (result.status !== 'accepted') {
+        toasts.show(result.message ?? 'Could not confirm the effort change.', 'error');
+        return;
+      }
+      toasts.show(result.message ?? 'Thinking effort changed.', 'success');
     } finally { if (target === id) changingModel = false; }
   }
   const canCompact = $derived(!readOnly && !ended && !reconnecting && !compactRequest && !session?.compacting
@@ -377,7 +388,7 @@
     submitting = false;
     compactRequest = false;
     changingModel = false;
-    modelDialog?.close();
+    modelPicker?.close();
     backgroundDetailDialog?.close();
     backgroundDialog?.close();
     changeDialog?.close();
@@ -803,26 +814,9 @@
       {:else}<p class="task-empty">No tracked tasks in this session. Pi Jar tasks appear automatically; other extensions can publish compatible task snapshots.</p>{/if}
     </dialog>
 
-    <dialog class="background-popup model-popup" bind:this={modelDialog} aria-labelledby="model-title" onclose={() => { if (!document.activeElement || document.activeElement === document.body) focusSessionMenu(); }}>
-      <header>
-        <div><h2 id="model-title">Change model</h2><p>Choose the model Pi will use for this session.</p></div>
-        <button type="button" class="btn btn-ghost btn-icon" aria-label="Close model picker" onclick={() => modelDialog?.close()}><Icon name="close" /></button>
-      </header>
-      <label class="model-search"><Icon name="search" size={16} /><span class="sr-only">Filter models</span><input class="input" type="search" placeholder="Search models or providers…" bind:value={modelFilter} /></label>
-      {#if changingModel}<p class="model-note" role="status">Changing model…</p>
-      {:else if !canChangeModel}<p class="model-note" role="status">Pi must be connected and idle to change models.</p>{/if}
-      {#if shownModels.length}
-        <ul class="model-list" aria-label="Available models">
-          {#each shownModels as model (model.provider + '/' + model.id)}
-            {@const current = session.mainModel === model.id && session.mainModelProvider === model.provider}
-            <li><button type="button" class="model-item" disabled={current || !canChangeModel} onclick={() => changeModel(model.provider + '/' + model.id)}>
-              <span><strong>{model.name || model.id}</strong><small>{model.provider}/{model.id}</small></span>
-              {#if current}<span class="badge count quiet">Current</span>{/if}
-            </button></li>
-          {/each}
-        </ul>
-      {:else}<p class="model-note">{modelFilter ? 'No models match your search.' : 'Pi has not reported any available models.'}</p>{/if}
-    </dialog>
+    <ModelPicker bind:this={modelPicker} models={session.availableModels ?? []} currentKey="{session.mainModelProvider}/{session.mainModel}" effort={session.effort}
+      canChange={Boolean(canChangeModel)} changing={changingModel} onselect={(modelId) => changeModel(modelId)} oneffort={changeEffort}
+      onclose={() => { if (!document.activeElement || document.activeElement === document.body) focusSessionMenu(); }} />
 
     <dialog class="background-popup file-change-popup" bind:this={changeDialog} aria-labelledby="file-change-title" onclose={() => changeEntry = null}>
       <header>
@@ -1230,16 +1224,6 @@
   .background-state { padding: 2px 7px; border-radius: 6px; background: var(--surface-3); color: var(--text-2); font-size: .75rem; }
   .background-state.active { background: var(--accent-soft); color: var(--accent-text); }
   .background-elapsed { color: var(--text-2); font-size: .75rem; font-variant-numeric: tabular-nums; }
-  .model-popup { width: min(620px, calc(100vw - 24px)); }
-  .model-popup[open] { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
-  .model-search { display: flex; align-items: center; gap: 8px; }
-  .model-search input { flex: 1; min-width: 0; }
-  .model-list { display: grid; gap: 6px; min-height: 0; margin: 0; padding: 2px; overflow: auto; list-style: none; }
-  .model-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 54px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--text); text-align: start; }
-  .model-item:not(:disabled) { cursor: pointer; }
-  .model-item:not(:disabled):hover { background: var(--surface-3); }
-  .model-item small { display: block; margin-top: 3px; color: var(--text-2); overflow-wrap: anywhere; }
-  .model-note { margin: 0; color: var(--text-2); font-size: .85rem; }
   .background-output { margin-top: 18px; }
   .background-output h3 { margin: 0 0 4px; font-size: .95rem; }
   .background-output p { margin: 0 0 10px; color: var(--text-2); font-size: .8rem; }
