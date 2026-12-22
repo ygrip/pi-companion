@@ -547,4 +547,4 @@ The design follows a few non-negotiable rules:
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[Mozilla Public License 2.0](LICENSE). See [licensing scope and notices](LICENSING.md) and [branding](TRADEMARKS.md).

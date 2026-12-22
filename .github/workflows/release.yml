@@ -93,14 +93,16 @@ jobs:
         run: |
           mkdir dist
           cp "server/target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/pi-companion-server"
-          tar -C dist -czf "${{ matrix.artifact }}.tar.gz" pi-companion-server
+          cp LICENSE LICENSE-MIT LICENSING.md TRADEMARKS.md dist/
+          tar -C dist -czf "${{ matrix.artifact }}.tar.gz" pi-companion-server LICENSE LICENSE-MIT LICENSING.md TRADEMARKS.md
       - name: Package Windows binary
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "server/target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/pi-companion-server.exe"
-          Compress-Archive -Path "dist/pi-companion-server.exe" -DestinationPath "${{ matrix.artifact }}.zip"
+          Copy-Item LICENSE, LICENSE-MIT, LICENSING.md, TRADEMARKS.md dist/
+          Compress-Archive -Path "dist/*" -DestinationPath "${{ matrix.artifact }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

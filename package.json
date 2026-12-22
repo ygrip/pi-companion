@@ -23,7 +23,7 @@
     "url": "https://github.com/ygrip/pi-companion/issues"
   },
   "author": "ygrip <yunaz.gilang@gmail.com>",
-  "license": "MIT",
+  "license": "MPL-2.0",
   "type": "module",
   "main": "src/index.ts",
   "files": [
@@ -32,7 +32,7 @@
     "docs/automations.md",
     "README.md",
     "SECURITY.md",
-    "LICENSE"
+    "LICENSE", "LICENSING.md", "LICENSE-MIT", "TRADEMARKS.md"
   ],
   "engines": {
     "node": ">=22.19"
