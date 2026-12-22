@@ -498,7 +498,7 @@ export class CompanionBridge implements AskChannel {
         break;
       }
       case "git_diff":
-        await this.sendGitDiff(Boolean(command.staged), command.worktree, command.requestId, command.scope);
+        await this.sendGitDiff(Boolean(command.staged), command.worktree, command.requestId, command.scope, command.reveal);
         break;
       case "popup_input":
         this.popups.input(command.popupId, command.data);
@@ -681,12 +681,12 @@ export class CompanionBridge implements AskChannel {
     }
   }
 
-  private async sendGitDiff(staged: boolean, worktree?: string, requestId?: string, scope?: "session" | "worktree") {
+  private async sendGitDiff(staged: boolean, worktree?: string, requestId?: string, scope?: "session" | "worktree", reveal?: string) {
     try {
       const cwd = this.ctx?.cwd ?? process.cwd();
       const manager = this.ctx?.sessionManager;
       const paths = scope === "worktree" ? undefined : sessionChangedPaths(manager?.getBranch?.() ?? manager?.getEntries?.() ?? [], cwd);
-      const changes = await readGitChanges(cwd, staged, worktree, paths);
+      const changes = await readGitChanges(cwd, staged, worktree, paths, reveal);
       this.send({ type: "git.diff", staged, requestId, ...changes });
     } catch (error) {
       // Reported with the diff (shown as a toast), never as a session activity error.

@@ -106,7 +106,13 @@ export type SessionSnapshot = {
 };
 
 export type GitWorktree = { path: string; branch: string; changedFiles: number | null; stagedFiles: number | null; unstagedFiles: number | null; error?: string };
-export type GitChanges = { scope?: 'session'; diff: string; files: { path: string; untracked: boolean }[]; worktree: string; branch: string; worktrees: GitWorktree[]; warnings: string[] };
+export type ChangedEntry = {
+  path: string;
+  untracked: boolean;
+  /** Content withheld: `confirm` can be requested for this file, `blocked` cannot. */
+  omitted?: 'blocked' | 'confirm';
+};
+export type GitChanges = { scope?: 'session'; diff: string; files: ChangedEntry[]; worktree: string; branch: string; worktrees: GitWorktree[]; warnings: string[] };
 
 export type BrowserCommand =
   | { type: "popup_input"; popupId: string; data: string }
@@ -118,7 +124,7 @@ export type BrowserCommand =
   | { type: "model_select"; modelId: string }
   | { type: "quota_refresh"; requestId: string }
   | { type: "plan"; text?: string }
-  | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string; scope?: "session" | "worktree" }
+  | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string; scope?: "session" | "worktree"; reveal?: string }
   | { type: "ask_answer"; requestId: string; answers: AskAnswers }
   | { type: "ask_cancel"; requestId: string };
 

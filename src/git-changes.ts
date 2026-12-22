@@ -4,6 +4,8 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { GitChanges, GitWorktree } from './protocol.js';
+import { BLOCKED_NOTICE, CONFIRM_NOTICE, omittedPatch, redactSecretHunks } from './git-preview.ts';
+import { looksLikeSecret, pathSensitivity, type Sensitivity } from './sensitive.ts';
 
 const exec = promisify(execFile);
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -48,48 +50,54 @@ function within(root: string, path: string) {
   return part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part);
 }
 
-async function newFilePatch(root: string, path: string): Promise<string> {
+async function newFilePatch(root: string, path: string, revealed: boolean): Promise<{ patch: string; secret?: boolean }> {
   const quotePath = (value: string) => '"' + value.replace(/["\\\x00-\x1f\x7f]/g, char => char === '"' || char === '\\' ? '\\' + char : '\\' + char.charCodeAt(0).toString(8).padStart(3, '0')) + '"';
   const a = quotePath('a/' + path), b = quotePath('b/' + path);
   const patchHeader = (mode: string) => `diff --git ${a} ${b}\nnew file mode ${mode}\n`;
   const contentsHeader = `--- /dev/null\n+++ ${b}\n`;
   let header = patchHeader('100644') + contentsHeader;
-  if (GENERATED.test(path)) return header + 'Preview omitted for generated files.\n';
+  if (GENERATED.test(path)) return { patch: header + 'Preview omitted for generated files.\n' };
   const absolute = resolve(root, path);
   if (!within(root, absolute)) throw new Error('Untracked file is outside the selected worktree.');
   // Never follow a symlink to a file or directory outside the selected checkout.
   const stat = await lstat(absolute);
-  if (stat.isSymbolicLink() || !stat.isFile()) return header + 'Preview omitted for a symlink or non-regular file.\n';
+  if (stat.isSymbolicLink() || !stat.isFile()) return { patch: header + 'Preview omitted for a symlink or non-regular file.\n' };
   const mode = stat.mode & 0o111 ? '100755' : '100644';
   header = patchHeader(mode) + contentsHeader;
   const canonical = await realpath(absolute);
-  if (!within(root, canonical)) return header + 'Preview omitted for a file outside the selected worktree.\n';
-  if (stat.size > MAX_NEW_FILE) return header + 'Preview omitted: new file exceeds 256 KiB.\n';
+  if (!within(root, canonical)) return { patch: header + 'Preview omitted for a file outside the selected worktree.\n' };
+  if (stat.size > MAX_NEW_FILE) return { patch: header + 'Preview omitted: new file exceeds 256 KiB.\n' };
   const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = await handle.stat();
-    if (opened.dev !== stat.dev || opened.ino !== stat.ino || !opened.isFile()) return header + 'Preview omitted: file changed while loading.\n';
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || !opened.isFile()) return { patch: header + 'Preview omitted: file changed while loading.\n' };
     // A bounded read also protects against files growing after the initial stat.
     const bytes = Buffer.alloc(MAX_NEW_FILE + 1);
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    if (bytesRead > MAX_NEW_FILE) return header + 'Preview omitted: new file exceeds 256 KiB.\n';
+    if (bytesRead > MAX_NEW_FILE) return { patch: header + 'Preview omitted: new file exceeds 256 KiB.\n' };
     const content = bytes.subarray(0, bytesRead);
     const binary = patchHeader(mode) + `Binary files /dev/null and ${b} differ\n`;
-    if (content.includes(0)) return binary;
-    if (!content.length) return header;
+    if (content.includes(0)) return { patch: binary };
+    if (!content.length) return { patch: header };
     let text: string;
     try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content); }
-    catch { return binary; }
+    catch { return { patch: binary }; }
+    if (!revealed && looksLikeSecret(text)) return { patch: header + CONFIRM_NOTICE + '\n', secret: true };
     const lines = text.split('\n');
     if (text.endsWith('\n')) lines.pop();
-    return header + `@@ -0,0 +1,${lines.length} @@\n` + lines.map(line => '+' + line).join('\n') + '\n' + (text.endsWith('\n') ? '' : '\\ No newline at end of file\n');
+    return { patch: header + `@@ -0,0 +1,${lines.length} @@\n` + lines.map(line => '+' + line).join('\n') + '\n' + (text.endsWith('\n') ? '' : '\\ No newline at end of file\n') };
   } finally {
     await handle.close();
   }
 }
 
+function noticeFor(level: Sensitivity) {
+  if (level === 'blocked') return BLOCKED_NOTICE;
+  return CONFIRM_NOTICE;
+}
+
 /** Only Git-registered worktrees of the session repository may be selected. */
-export async function readGitChanges(cwd: string, staged: boolean, requestedWorktree?: string, touchedPaths?: readonly string[]): Promise<GitChanges> {
+export async function readGitChanges(cwd: string, staged: boolean, requestedWorktree?: string, touchedPaths?: readonly string[], revealedPath?: string): Promise<GitChanges> {
   if (requestedWorktree && !isAbsolute(requestedWorktree)) throw new Error('Select a registered worktree by its full path.');
   const scope = touchedPaths === undefined ? undefined : new Set(await Promise.all(touchedPaths.map(async path => {
     const absolute = resolve(cwd, path);
@@ -138,20 +146,49 @@ export async function readGitChanges(cwd: string, staged: boolean, requestedWork
   if (!selectedTree || !selectedEntries) throw new Error('The selected directory is not a registered worktree of this session repository.');
   const warnings: string[] = scope ? ['Only recorded session edits and applied Pi Jar subagent files are shown. Shell-only edits or delegates without an applied-file report may be missing; shared files can include other changes.'] : [];
   let diff = '';
-  const paths = [...new Set(selectedEntries.flatMap(entry => entry.oldPath ? [entry.path, entry.oldPath] : [entry.path]))];
+  const spellings = (entry: { path: string; oldPath?: string }) => entry.oldPath ? [entry.path, entry.oldPath] : [entry.path];
+  const shownEntries = selectedEntries.filter(item => staged ? item.staged : item.unstaged || item.untracked);
+  const omitted = new Map<string, Sensitivity>();
+  for (const entry of shownEntries) {
+    const levels = spellings(entry).map(pathSensitivity);
+    if (levels.includes('blocked')) omitted.set(entry.path, 'blocked');
+    else if (levels.includes('confirm') && entry.path !== revealedPath) omitted.set(entry.path, 'confirm');
+  }
+  const withheld = selectedEntries.filter(entry => omitted.has(entry.path)).flatMap(spellings);
+  const paths = [...new Set(selectedEntries.filter(entry => !omitted.has(entry.path)).flatMap(spellings))];
+  const pathspecs = () => {
+    if (scope) return ['--', ...paths.map(path => ':(literal)' + path)];
+    if (!withheld.length) return [];
+    return ['--', ':(top)', ...withheld.map(path => ':(exclude,top,literal)' + path)];
+  };
   try {
-    if (!scope || paths.length) diff = await git(selected, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--ignore-submodules=none', '--submodule=short', '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ', ...(staged ? ['--cached'] : []), ...(scope ? ['--', ...paths.map(path => ':(literal)' + path)] : [])]);
+    if (!scope || paths.length) diff = await git(selected, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--ignore-submodules=none', '--submodule=short', '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ', ...(staged ? ['--cached'] : []), ...pathspecs()]);
   } catch (error) {
     if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error;
     warnings.push('Patch output exceeds 4 MiB. The changed-file list is still complete; previews are unavailable for tracked files.');
+  }
+  const scanned = redactSecretHunks(diff, shownEntries.map(entry => entry.path), revealedPath);
+  diff = scanned.diff;
+  for (const path of scanned.redacted) omitted.set(path, 'confirm');
+  for (const entry of shownEntries) {
+    const level = omitted.get(entry.path);
+    if (level === 'blocked' && !entry.untracked) diff += omittedPatch(entry.path, BLOCKED_NOTICE);
+    if (level === 'confirm' && !entry.untracked && !scanned.redacted.includes(entry.path)) diff += omittedPatch(entry.path, CONFIRM_NOTICE);
   }
   let outputBytes = Buffer.byteLength(diff);
   if (!staged) {
     const untracked = selectedEntries.filter(item => item.untracked);
     for (const entry of untracked.slice(0, MAX_NEW_PREVIEWS)) {
       let patch: string;
-      try { patch = await newFilePatch(selected, entry.path); }
-      catch (error) { warnings.push(`${entry.path}: ${gitChangesError(error)}`); continue; }
+      const level = omitted.get(entry.path);
+      try {
+        if (level) patch = omittedPatch(entry.path, noticeFor(level));
+        else {
+          const preview = await newFilePatch(selected, entry.path, entry.path === revealedPath);
+          patch = preview.patch;
+          if (preview.secret) omitted.set(entry.path, 'confirm');
+        }
+      } catch (error) { warnings.push(`${entry.path}: ${gitChangesError(error)}`); continue; }
       const patchBytes = Buffer.byteLength(patch);
       if (outputBytes + patchBytes > MAX_OUTPUT) { warnings.push('New-file previews limited to 4 MiB.'); break; }
       diff += patch;
@@ -159,7 +196,10 @@ export async function readGitChanges(cwd: string, staged: boolean, requestedWork
     }
     if (untracked.length > MAX_NEW_PREVIEWS) warnings.push(`Showing previews for the first ${MAX_NEW_PREVIEWS} of ${untracked.length} new files.`);
   }
-  const files = selectedEntries.filter(item => staged ? item.staged : item.unstaged || item.untracked)
-    .map(({ path, untracked }) => ({ path, untracked }));
+  const files = shownEntries.map(({ path, untracked }) => {
+    const level = omitted.get(path);
+    if (level) return { path, untracked, omitted: level };
+    return { path, untracked };
+  });
   return { diff, files, worktree: selected, branch: selectedTree.branch, worktrees, warnings, ...(scope ? { scope: 'session' as const } : {}) };
 }
