@@ -1,6 +1,9 @@
 /** Remote prompt, steer and follow-up against the installed Pi's real queue and hooks. */
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, beforeEach, test } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/compat';
 import { Type } from 'typebox';
 import { createPiHarness, waitFor } from './helpers/pi-harness.ts';
@@ -37,19 +40,29 @@ function fixtureExtension(pi: any) {
   pi.registerCommand('fixture-command', { description: 'Fixture', handler: async () => { commandRuns += 1; } });
   pi.on('input', (event: { text: string }) => {
     if (event.text === 'swallow me') return { action: 'handled' };
+    if (event.text.startsWith('prefix:')) return { action: 'transform', text: 'changed ' + event.text };
     if (event.text === 'rewrite me') return { action: 'transform', text: 'rewritten by another extension' };
   });
 }
 
 let harness: Awaited<ReturnType<typeof createPiHarness>> | undefined;
+let resources = '';
+before(async () => {
+  resources = await mkdtemp(join(tmpdir(), 'pi-companion-resources-'));
+  await writeFile(join(resources, 'SKILL.md'), '---\nname: demo\ndescription: Demo skill\n---\nDo the demo.\n');
+  await writeFile(join(resources, 'review.md'), '---\ndescription: Review\n---\nReview carefully: $ARGUMENTS\n');
+});
 beforeEach(async () => {
   await harness?.dispose();
   toolStarted = false;
   commandRuns = 0;
-  harness = await createPiHarness({ extensions: [fixtureExtension] });
+  harness = await createPiHarness({ extensions: [fixtureExtension], skills: [join(resources, 'SKILL.md')], prompts: [join(resources, 'review.md')] });
   await harness.share();
 });
-after(async () => { await harness?.dispose(); });
+after(async () => {
+  await harness?.dispose();
+  await rm(resources, { recursive: true, force: true });
+});
 
 const pi = () => harness!;
 function send(requestId: string, text: string, type: 'prompt' | 'steer' = 'prompt') {
@@ -165,4 +178,47 @@ test('an unsupported thinking effort is refused and the effective one is reporte
   const accepted = await waitFor(() => pi().events('command.result').find(event => event.requestId === 'effort-off-1'), 'the change');
   assert.equal(accepted.status, 'accepted');
   assert.match(accepted.message, /now off/);
+});
+
+for (const [label, text] of [['skill', '/skill:demo now'], ['prompt template', '/review this'], ['later transform', 'prefix: me']]) {
+  test(`a queued ${label} that Pi rewrites is still observed`, async () => {
+    await startBusyRun();
+    send('rewritten-steer', text, 'steer');
+    await waitForStatus('rewritten-steer', 'queued');
+    send('plain-follow', 'afterwards');
+    await waitForStatus('plain-follow', 'queued');
+    releaseTool();
+    await waitForStatus('rewritten-steer', 'observed');
+    await waitForStatus('plain-follow', 'observed');
+    assert.deepEqual(userMessages(), ['rewritten-steer', 'plain-follow']);
+  });
+}
+
+test('a rewritten local message never confirms a plain remote one another extension handled', async () => {
+  await startBusyRun();
+  send('handled-queued', 'swallow me', 'steer');
+  await waitForStatus('handled-queued', 'queued');
+  await pi().session.prompt('prefix: local', { streamingBehavior: 'steer' });
+  releaseTool();
+  await waitFor(() => pi().events('agent.settled').length === 1, 'settled');
+  assert.deepEqual(userMessages(), []);
+});
+
+test('a long message is sent in full once when observed and marked as shortened otherwise', async () => {
+  const text = 'x'.repeat(5000);
+  pi().faux.setResponses([fauxAssistantMessage('ok')]);
+  send('long-message-1', text);
+  await waitForStatus('long-message-1', 'observed');
+  const sent = pi().framesOfType('session.update').flatMap(frame => frame.session.submissions ?? []);
+  assert.equal(sent.filter((item: { text: string }) => item.text === text).length, 1);
+  assert.ok(sent.find((item: { status: string }) => item.status === 'dispatched').text.endsWith('[truncated]'));
+});
+
+test('a command the bridge handles itself is observed before its result, under any daemon request ID', async () => {
+  send('name.1:a', '/name Renamed');
+  await waitForStatus('name.1:a', 'observed');
+  await waitFor(() => pi().events('command.result').some(event => event.requestId === 'name.1:a'), 'the result');
+  const observed = pi().daemon.frames.findIndex(frame => frame.session?.submissions?.some((item: { id: string }) => item.id === 'name.1:a'));
+  const answered = pi().daemon.frames.findIndex(frame => frame.event === 'command.result');
+  assert.ok(observed < answered);
 });

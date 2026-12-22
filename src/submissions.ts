@@ -7,11 +7,13 @@
  * entries are tracked together in arrival order so identical text is not misattributed.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { NativeQueue } from './native-queue.ts';
 import type { DeliverAs, Submission, SubmissionStatus } from './protocol.js';
 
 const MAX_WAITING = 16;
 const MAX_REMEMBERED = 40;
 const MAX_TEXT = 4000;
+const TRUNCATION_MARK = '… [truncated]';
 /** A message Pi never acknowledged within this time is reported as unconfirmed. */
 export const CONFIRMATION_TIMEOUT_MS = 30_000;
 
@@ -30,7 +32,13 @@ type Entry = Submission & {
   startedWithoutIdentity: boolean;
 };
 
-type QueuedMessage = { submissionId?: string; text: string; deliverAs: DeliverAs };
+/** `fullText` is given once, when a shortened message is first observed. */
+type ChangeListener = (submission: Submission, fullText?: string) => void;
+
+function shorten(text: string) {
+  if (text.length <= MAX_TEXT) return text;
+  return text.slice(0, MAX_TEXT - TRUNCATION_MARK.length) + TRUNCATION_MARK;
+}
 
 export type InputObservation = { source?: string; text: string; queuedAs?: DeliverAs };
 
@@ -40,12 +48,14 @@ function isWaiting(status: SubmissionStatus) {
 
 export class SubmissionTracker {
   private readonly entries = new Map<string, Entry>();
-  private queue: QueuedMessage[] = [];
+  private readonly queue = new NativeQueue();
   private emptyQueueSightings = 0;
-  private readonly onChange: (submission: Submission) => void;
+  /** A run's first user message is its prompt, not something taken from the queue. */
+  private awaitingRunPrompt = false;
+  private readonly onChange: ChangeListener;
   private readonly now: () => number;
 
-  constructor(onChange: (submission: Submission) => void, now: () => number = Date.now) {
+  constructor(onChange: ChangeListener, now: () => number = Date.now) {
     this.onChange = onChange;
     this.now = now;
   }
@@ -66,14 +76,26 @@ export class SubmissionTracker {
 
   /** Register a submission before handing it to Pi. */
   begin(id: string, text: string, deliverAs: DeliverAs) {
+    const entry = this.add(id, text, deliverAs);
+    this.onChange(this.publicView(entry));
+  }
+
+  /** A command the bridge carried out itself; Pi has no hook that would report it. */
+  handledByBridge(id: string, text: string, deliverAs: DeliverAs) {
+    const entry = this.add(id, text, deliverAs);
+    entry.phase = 'done';
+    this.update(entry, 'observed');
+  }
+
+  private add(id: string, text: string, deliverAs: DeliverAs) {
     const timestamp = new Date(this.now()).toISOString();
     const entry: Entry = {
-      id, deliverAs, text: text.slice(0, MAX_TEXT), fullText: text, status: 'dispatched', phase: 'sent',
+      id, deliverAs, text: shorten(text), fullText: text, status: 'dispatched', phase: 'sent',
       startedWithoutIdentity: false, createdAt: timestamp, updatedAt: timestamp
     };
     this.entries.set(id, entry);
     this.forgetOldest();
-    this.onChange(this.publicView(entry));
+    return entry;
   }
 
   reject(id: string, message: string) {
@@ -92,7 +114,7 @@ export class SubmissionTracker {
     const entry = this.matchInput(input);
     if (entry) entry.phase = 'input';
     if (!input.queuedAs) return;
-    this.queue.push({ submissionId: entry?.id, text: input.text, deliverAs: input.queuedAs });
+    this.queue.add({ submissionId: entry?.id, text: input.text, deliverAs: input.queuedAs });
     this.emptyQueueSightings = 0;
     if (entry) this.update(entry, 'queued');
   }
@@ -110,6 +132,7 @@ export class SubmissionTracker {
 
   /** Pi started an agent run for a user prompt. */
   observeRun(prompt: string) {
+    this.awaitingRunPrompt = true;
     const id = submissionContext.getStore();
     let entry = id === undefined ? undefined : this.entries.get(id);
     if (!entry || entry.phase !== 'input') {
@@ -122,13 +145,15 @@ export class SubmissionTracker {
 
   /** Pi took a message out of its native queue. */
   observeUserMessage(text: string) {
-    const index = this.queue.findIndex(message => message.text.trim() === text.trim());
-    if (index < 0) return;
-    const [message] = this.queue.splice(index, 1);
-    if (message.submissionId) this.finish(this.entries.get(message.submissionId), 'observed');
+    const isRunPrompt = this.awaitingRunPrompt;
+    this.awaitingRunPrompt = false;
+    let message = this.queue.takeExact(text);
+    if (!message && !isRunPrompt) message = this.queue.takeRewritten();
+    if (message?.submissionId) this.finish(this.entries.get(message.submissionId), 'observed');
   }
 
   observeSettled(aborted: boolean, hasPendingMessages: boolean) {
+    this.awaitingRunPrompt = false;
     if (hasPendingMessages) return;
     if (aborted) {
       this.dropQueued('cancelled', 'Pi was stopped before using this message. It may be back in the terminal editor.');
@@ -139,7 +164,7 @@ export class SubmissionTracker {
 
   /** Periodic check for messages that left Pi's queue or were never picked up. */
   sweep(hasPendingMessages: boolean) {
-    const queueLooksDrained = this.queue.length > 0 && !hasPendingMessages;
+    const queueLooksDrained = this.queue.size > 0 && !hasPendingMessages;
     this.emptyQueueSightings = queueLooksDrained ? this.emptyQueueSightings + 1 : 0;
     // Two sightings: a consumed message leaves Pi's queue just before its message event.
     if (this.emptyQueueSightings >= 2) {
@@ -154,17 +179,16 @@ export class SubmissionTracker {
 
   /** The session stopped being shared or was replaced; nothing further can be observed. */
   abandon(message: string) {
-    this.queue = [];
+    this.queue.drain();
     for (const entry of this.entries.values()) {
       if (isWaiting(entry.status)) this.finish(entry, 'unconfirmed', message);
     }
   }
 
   private dropQueued(status: SubmissionStatus, message: string) {
-    for (const queued of this.queue) {
+    for (const queued of this.queue.drain()) {
       if (queued.submissionId) this.finish(this.entries.get(queued.submissionId), status, message);
     }
-    this.queue = [];
     this.emptyQueueSightings = 0;
   }
 
@@ -181,7 +205,12 @@ export class SubmissionTracker {
     entry.status = status;
     entry.message = message;
     entry.updatedAt = new Date(this.now()).toISOString();
-    this.onChange(this.publicView(entry));
+    this.onChange(this.publicView(entry), this.cutText(entry));
+  }
+
+  private cutText(entry: Entry) {
+    if (entry.status !== 'observed' || entry.text === entry.fullText) return undefined;
+    return entry.fullText;
   }
 
   private publicView({ id, text, deliverAs, status, message, createdAt, updatedAt }: Entry): Submission {

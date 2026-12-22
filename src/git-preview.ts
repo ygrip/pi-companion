@@ -49,6 +49,23 @@ function namesPath(section: string, path: string) {
 }
 
 /**
+ * Keep only the patch sections of listed files. A file that changed after the listing, such as a
+ * credential file, was never checked against the preview policy.
+ */
+export function keepListedSections(diff: string, files: ReadonlyArray<{ path: string; oldPath?: string }>) {
+  const headers = new Set(files.flatMap(sectionHeaders));
+  const sections = diff.split(/^(?=diff --)/m);
+  return sections.filter(section => !section.startsWith('diff --') || headers.has(section.split('\n', 1)[0])).join('');
+}
+
+function sectionHeaders({ path, oldPath }: { path: string; oldPath?: string }) {
+  const header = (from: string, to: string) => `diff --git ${gitQuote('a/' + from)} ${gitQuote('b/' + to)}`;
+  const headers = [header(path, path), `diff --cc ${gitQuote(path)}`];
+  if (oldPath) headers.push(header(oldPath, path), header(oldPath, oldPath));
+  return headers;
+}
+
+/**
  * Drop the hunks of files whose changes look like secrets. Returns the paths that were
  * redacted so the file list can offer to load them.
  */

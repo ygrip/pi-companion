@@ -52,7 +52,7 @@ export async function waitFor<T>(read: () => T | undefined | false, label: strin
   throw new Error('Timed out waiting for ' + label);
 }
 
-export async function createPiHarness(options: { extensions?: Array<(pi: any) => void>; settings?: Record<string, unknown> } = {}) {
+export async function createPiHarness(options: { extensions?: Array<(pi: any) => void>; settings?: Record<string, unknown>; skills?: string[]; prompts?: string[] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'pi-companion-native-'));
   const daemon = await startMockDaemon();
   const previousUrl = process.env.PI_COMPANION_URL;
@@ -67,6 +67,7 @@ export async function createPiHarness(options: { extensions?: Array<(pi: any) =>
     cwd: directory, agentDir: directory, settingsManager,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     additionalExtensionPaths: [join(packageRoot, 'src/index.ts')],
+    additionalSkillPaths: options.skills ?? [], additionalPromptTemplatePaths: options.prompts ?? [],
     extensionFactories: [registerModel, ...(options.extensions ?? [])]
   });
   await resourceLoader.reload();

@@ -369,3 +369,21 @@ test('a cancelled request stops and a file written mid-read is reported as stale
   assert.equal(changes.stale, true);
   assert.ok(changes.warnings.some(warning => warning.includes('changed while this was loading')));
 }));
+
+test('a credential file changed after the listing never reaches the patch', () => repository(async repo => {
+  await writeFile(join(repo, '.env'), 'TOKEN=old\n');
+  await writeFile(join(repo, 'notes.txt'), 'old\n');
+  await git(repo, 'add', '-f', '.env', 'notes.txt');
+  await git(repo, 'commit', '-qm', 'track');
+  await writeFile(join(repo, 'notes.txt'), 'new\n');
+  const createRunner: typeof createGitRunner = (deadline, signal) => {
+    const run = createGitRunner(deadline, signal);
+    return async (cwd, args) => {
+      if (args[0] === 'diff') await writeFile(join(repo, '.env'), 'TOKEN=leaked-value\n');
+      return run(cwd, args);
+    };
+  };
+  const changes = await readGitChanges(repo, false, undefined, undefined, { createRunner });
+  assert.match(changes.diff, /notes\.txt/);
+  assert.doesNotMatch(changes.diff, /leaked-value/);
+}));

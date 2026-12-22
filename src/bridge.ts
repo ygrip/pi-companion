@@ -16,6 +16,13 @@ import { normalizeTasks, sessionTasks } from "./session-tasks.js";
 import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY, type TitleUsage } from "./title.js";
 import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile, ThinkingLevel } from "./protocol.js";
 
+/** The same correlation ID rule as the daemon applies to browser commands. */
+const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function isRequestId(id: string | undefined): id is string {
+  return id !== undefined && REQUEST_ID.test(id);
+}
+
 export class CompanionBridge implements AskChannel {
   private pendingPrompt?: string;
   /** Titles keyed by promptKey(); seeded once from the session file so resume never re-queries. */
@@ -49,7 +56,9 @@ export class CompanionBridge implements AskChannel {
   private tempFiles: TempFile[] = [];
   private asks = new Map<string, { request: AskRequest; settle: (answers: AskAnswers | null | undefined) => void }>();
   private readonly diffRequests = new Map<string, AbortController>();
-  private readonly submissions = new SubmissionTracker(submission => this.publishSubmission(submission));
+  private readonly submissions = new SubmissionTracker((submission, fullText) => this.publishSubmission(submission, fullText));
+  /** Commands the bridge runs itself, shown in Activity once they are accepted. */
+  private readonly nativeRequests = new Map<string, { text: string; deliverAs: DeliverAs }>();
   private compacting = false;
   private shareEpoch = 0;
   private pendingDeletes = new Map<string, { resolve: (result: { ok: boolean; error?: string }) => void; timer: NodeJS.Timeout }>();
@@ -551,19 +560,36 @@ export class CompanionBridge implements AskChannel {
   }
 
   private receipt(requestId: string | undefined, status: "accepted" | "rejected", message?: string) {
-    if (requestId && /^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) this.emit("command.result", { requestId, status, message });
+    if (isRequestId(requestId)) {
+      this.showNativeCommand(requestId, status);
+      this.emit("command.result", { requestId, status, message });
+    }
     else if (status === "rejected" && message) this.emit("command.notice", { text: message });
   }
 
-  private publishSubmission(submission: Submission) {
-    this.sendSubmissions();
+  /** Must run before the result is sent, so the daemon sees the submission first. */
+  private showNativeCommand(requestId: string, status: "accepted" | "rejected") {
+    const request = this.nativeRequests.get(requestId);
+    if (!request) return;
+    this.nativeRequests.delete(requestId);
+    if (status === "accepted") this.submissions.handledByBridge(requestId, request.text, request.deliverAs);
+  }
+
+  private publishSubmission(submission: Submission, fullText?: string) {
+    this.sendSubmissions(submission.id, fullText);
     this.answerSubmission(submission);
   }
 
   /** The daemon turns newly observed entries into feed messages, so no event is emitted here. */
-  private sendSubmissions() {
+  private sendSubmissions(id?: string, fullText?: string) {
     this.snapshot.submissions = this.submissions.list();
-    this.send({ type: "session.update", session: { submissions: this.snapshot.submissions } });
+    let submissions = this.snapshot.submissions;
+    // The full text travels once; the kept snapshot holds the marked, shortened one.
+    if (fullText !== undefined) submissions = submissions.map(item => {
+      if (item.id !== id) return item;
+      return { ...item, text: fullText };
+    });
+    this.send({ type: "session.update", session: { submissions } });
   }
 
   private answerSubmission(submission: Submission) {
@@ -585,6 +611,9 @@ export class CompanionBridge implements AskChannel {
     }
     const slash = splitSlash(text);
     if (slash) {
+      if (isRequestId(requestId) && nativeCommands.some(command => command.name === slash.name)) {
+        this.nativeRequests.set(requestId, { text, deliverAs });
+      }
       if (slash.name === "compact") { this.compact(slash.args, requestId); return; }
       if (slash.name === "model") {
         if (slash.args) { await this.selectModel(slash.args, requestId); return; }
@@ -618,7 +647,7 @@ export class CompanionBridge implements AskChannel {
 
   private async sendToPi(text: string, deliverAs: DeliverAs, requestId?: string, slashName?: string) {
     const options = { deliverAs, expandPromptTemplates: true };
-    if (!requestId || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) {
+    if (!isRequestId(requestId)) {
       try { await this.pi.sendUserMessage(text, options); }
       catch { this.receipt(requestId, "rejected", "Pi could not accept this message."); }
       return;

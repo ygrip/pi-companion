@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
-import { BLOCKED_NOTICE, CONFIRM_NOTICE, newFilePatch, noticeFor, omittedPatch, redactSecretHunks } from './git-preview.ts';
+import { BLOCKED_NOTICE, CONFIRM_NOTICE, keepListedSections, newFilePatch, noticeFor, omittedPatch, redactSecretHunks } from './git-preview.ts';
 import { createGitRunner, GitDeadlineError, gitLine, MAX_OUTPUT, type GitRunner } from './git-run.ts';
 import { checkoutRevision, committedEntries, readBaseline, readStatus, statusEntries, type StatusEntry } from './git-status.ts';
 import { commonDirectory, listWorktrees, mapBounded, summarize, unchecked, type WorktreeRecord } from './git-worktrees.ts';
@@ -114,7 +114,8 @@ async function trackedPatch(git: GitRunner, request: PatchRequest): Promise<Patc
     if ((error as NodeJS.ErrnoException).code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error;
     warnings.push('Patch output exceeds 4 MiB. The changed-file list is still complete; previews are unavailable for tracked files.');
   }
-  const scanned = redactSecretHunks(diff, request.shown.map(entry => entry.path), request.reveal);
+  const listed = keepListedSections(diff, request.shown.filter(entry => !omitted.has(entry.path)));
+  const scanned = redactSecretHunks(listed, request.shown.map(entry => entry.path), request.reveal);
   diff = scanned.diff;
   for (const entry of request.shown) {
     const level = omitted.get(entry.path);
