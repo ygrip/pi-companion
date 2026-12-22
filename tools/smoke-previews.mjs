@@ -221,23 +221,26 @@ try {
     for (const theme of ['light', 'dark']) {
       await page.evaluate(value => { localStorage.setItem('pi-companion-theme', value); }, theme);
       await page.goto(`${base}/automations/${manual.id}`);
-      await page.getByRole('heading', { name: 'Manual only' }).waitFor();
+      await page.locator('.automation-detail header strong').getByText('Manual only', { exact: true }).waitFor();
       assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
       assert.equal(await page.getByRole('button', { name: 'Run now' }).count(), 1);
       assert.equal(await page.getByRole('button', { name: 'Resume schedule' }).count(), 0);
       await noHorizontalOverflow(page);
       await page.goto(`${base}/automations/${paused.id}`);
-      await page.getByRole('heading', { name: 'Schedule paused' }).waitFor();
-      await page.getByText('Finalizers', { exact: true }).last().waitFor();
+      await page.locator('.automation-detail header strong').getByText('Schedule paused', { exact: true }).waitFor();
+      await page.locator('.timeline summary', { hasText: 'Finalizers' }).waitFor();
       await noHorizontalOverflow(page);
       await page.screenshot({ path: join(tmpdir(), `companion-automation-${width}-${theme}.png`) });
     }
   }
-  await page.getByRole('tab', { name: 'Overview', exact: true }).focus();
-  await page.keyboard.press('End');
-  assert.equal(await page.getByRole('tab', { name: /Run history/ }).getAttribute('aria-selected'), 'true');
-  await page.keyboard.press('Home');
-  assert.equal(await page.getByRole('tab', { name: 'Overview', exact: true }).getAttribute('aria-selected'), 'true');
+  await page.getByRole('link', { name: 'Run history', exact: true }).press('Enter');
+  await page.getByRole('region', { name: 'Recorded runs' }).waitFor();
+  const definitionMenu = page.locator('#definition-menu');
+  await definitionMenu.press('Enter');
+  await page.getByRole('button', { name: 'Delete automation', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  assert.equal(await definitionMenu.evaluate(element => element === document.activeElement), true, 'closing the menu returns focus');
+  await definitionMenu.press('Enter');
   await page.getByRole('button', { name: 'Edit definition', exact: true }).click();
   await page.waitForFunction(() => document.activeElement === document.querySelector('#automation-editor input'));
   assert.equal(await page.getByRole('checkbox', { name: 'Scheduled triggers enabled' }).count(), 1);
