@@ -3,7 +3,7 @@ import { companion } from '../companion.svelte.ts';
 import type ModelPicker from '../ModelPicker.svelte';
 import { errorMessage, toasts } from '../toast.svelte.ts';
 import { attachmentPrompt } from '../attachments.ts';
-import { restoreToDraft, type PendingMessage } from '../outbox.ts';
+import { hasOutboxCapacity, OUTBOX_FULL, restoreToDraft, type PendingMessage } from '../outbox.ts';
 import { matchingSlashCommands, slashToken } from '../slash-commands.ts';
 import type { PreviewTarget } from '../artifact-preview.ts';
 import { delivery, type FileChangeDetail } from './conversation.ts';
@@ -236,8 +236,14 @@ export class Workspace {
       if (!await this.plan(text)) return;
     } else {
       if (!text) return;
+      if (!hasOutboxCapacity(companion.outbox)) {
+        toasts.show(OUTBOX_FULL, 'error');
+        return;
+      }
       if (!companion.sendMessage(this.id, text, as)) {
-        toasts.show('Not connected. Your draft is still here.', 'error');
+        let message = 'Not connected. Your draft is still here.';
+        if (!hasOutboxCapacity(companion.outbox)) message = OUTBOX_FULL;
+        toasts.show(message, 'error');
         return;
       }
     }

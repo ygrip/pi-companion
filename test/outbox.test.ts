@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addPending, applyAccepted, applyDelivery, reconcile, restorePending, restoreToDraft, NO_RECORD, type PendingMessage, type PendingStatus } from '../ui/src/lib/outbox.ts';
+import { addPending, applyAccepted, applyDelivery, hasOutboxCapacity, MAX_PENDING, reconcile, restorePending, restoreToDraft, NO_RECORD, type PendingMessage, type PendingStatus } from '../ui/src/lib/outbox.ts';
 
 const item = (id: string, status: PendingStatus = 'sending'): PendingMessage => ({ id, sessionId: 's', text: 'same text', deliverAs: 'steer', status, at: 0 });
 
@@ -32,4 +32,24 @@ test('saved state is validated and restoring a message keeps newer typing', () =
   assert.deepEqual(restorePending(JSON.stringify([item('a'), { id: 1 }])).map(entry => entry.id), ['a']);
   assert.equal(restoreToDraft('', 'old'), 'old');
   assert.equal(restoreToDraft('newer thought\n', 'old'), 'newer thought\nold');
+});
+
+test('outbox never evicts unresolved or recoverable drafts at capacity', () => {
+  let list: PendingMessage[] = [];
+  for (let index = 0; index < MAX_PENDING; index++) {
+    list = addPending(list, item(`rejected-${index}`, 'rejected'));
+  }
+  assert.equal(list.length, MAX_PENDING);
+  assert.equal(hasOutboxCapacity(list), false);
+  const blocked = addPending(list, item('rejected-30', 'rejected'));
+  assert.equal(blocked.length, MAX_PENDING);
+  assert.equal(blocked[0].id, 'rejected-0');
+  assert.equal(blocked.at(-1)?.id, 'rejected-29');
+
+  const withSettled = [...list.slice(0, MAX_PENDING - 1), { ...item('done', 'sending'), status: 'observed' as unknown as PendingStatus }];
+  assert.equal(hasOutboxCapacity(withSettled), true);
+  const admitted = addPending(withSettled, item('next', 'sending'));
+  assert.equal(admitted.length, MAX_PENDING);
+  assert.equal(admitted[0].id, 'rejected-0');
+  assert.equal(admitted.at(-1)?.id, 'next');
 });

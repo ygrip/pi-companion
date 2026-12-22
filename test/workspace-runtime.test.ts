@@ -247,3 +247,28 @@ test('git.diff errors are recorded inline without repeating error toasts', async
   assert.equal(store.diffs.s.loading, false);
   assert.equal(toasts.items.length, before);
 });
+
+test('full outbox refuses the 31st send before touching the socket and keeps the oldest rejected draft', async () => {
+  const { Companion } = await import(dataModule(source));
+  const store = new Companion();
+  store.sessions = [{ id: 's', status: 'idle', remoteEnabled: true }];
+  store.connection = 'online';
+  const sent: any[] = [];
+  store.live.send = (data: string) => { sent.push(JSON.parse(data)); return true; };
+  for (let index = 0; index < 30; index++) {
+    assert.equal(store.sendMessage('s', `draft ${index}`, 'followUp'), true);
+    const id = sent.at(-1).requestId;
+    store.handle({ type: 'command.receipt', sessionId: 's', requestId: id, status: 'rejected', message: 'busy' });
+  }
+  const oldestId = store.outbox[0].id;
+  assert.equal(store.outbox.length, 30);
+  assert.equal(store.sendMessage('s', 'draft 30', 'followUp'), false);
+  assert.equal(sent.length, 30);
+  assert.equal(store.outbox.length, 30);
+  assert.equal(store.outbox[0].id, oldestId);
+
+  store.dismissMessage(store.outbox[29].id);
+  store.live.send = () => false;
+  assert.equal(store.sendMessage('s', 'socket failed', 'followUp'), false);
+  assert.equal(store.outbox.length, 29);
+});

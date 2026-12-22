@@ -1,5 +1,5 @@
 import { reduceBridgeMessage, replayActivity, type ActivityEntry } from './activity.ts';
-import { addPending, applyAccepted, applyDelivery, isWaiting, reconcile, removePending, restorePending, type DeliverAs, type Delivery, type PendingMessage } from './outbox.ts';
+import { addPending, applyAccepted, applyDelivery, hasOutboxCapacity, isWaiting, reconcile, removePending, restorePending, type DeliverAs, type Delivery, type PendingMessage } from './outbox.ts';
 import { sortSessions } from './format.ts';
 import { retainUsageSnapshots, type UsageSnapshot } from './usage.ts';
 import { toasts } from './toast.svelte.ts';
@@ -583,10 +583,18 @@ class Companion {
   sendMessage(sessionId: string, text: string, deliverAs: DeliverAs): boolean {
     const session = this.session(sessionId);
     if (this.connection !== 'online' || !session || session.status === 'stopped' || session.status === 'reconnecting' || session.readOnly || session.automationId) return false;
+    if (!hasOutboxCapacity(this.outbox)) return false;
     const requestId = newRequestId();
-    const type = deliverAs === 'steer' ? 'steer' : 'prompt';
-    if (!this.live.send(JSON.stringify({ sessionId, requestId, command: { type, text } }))) return false;
-    this.setOutbox(addPending(this.outbox, { id: requestId, sessionId, text, deliverAs, status: 'sending', at: Date.now() }));
+    const entry: PendingMessage = { id: requestId, sessionId, text, deliverAs, status: 'sending', at: Date.now() };
+    const reserved = addPending(this.outbox, entry);
+    if (!reserved.some(candidate => candidate.id === requestId)) return false;
+    let type = 'prompt';
+    if (deliverAs === 'steer') type = 'steer';
+    this.setOutbox(reserved);
+    if (!this.live.send(JSON.stringify({ sessionId, requestId, command: { type, text } }))) {
+      this.setOutbox(removePending(this.outbox, requestId));
+      return false;
+    }
     setTimeout(() => this.expireSending(requestId), 15_000);
     return true;
   }

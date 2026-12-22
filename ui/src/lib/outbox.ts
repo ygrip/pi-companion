@@ -20,12 +20,26 @@ export type PendingMessage = {
 
 export type Delivery = { requestId: string; status: DeliveryStatus; message?: string };
 
-const MAX_PENDING = 30;
+export const MAX_PENDING = 30;
 const DELIVERY_STATUSES: DeliveryStatus[] = ['sending', 'dispatched', 'queued', 'rejected', 'cancelled', 'unconfirmed', 'observed'];
 export const NO_RECORD = 'The computer has no record of this message. Check Activity before sending it again.';
+export const OUTBOX_FULL = 'Outbox is full (30 unresolved messages). Dismiss or edit one before sending more.';
 
 export function isWaiting(status: PendingStatus) {
   return status === 'sending' || status === 'dispatched' || status === 'queued';
+}
+
+function isSettled(status: DeliveryStatus) {
+  return status === 'observed';
+}
+
+export function pruneSettled(list: PendingMessage[]) {
+  if (!list.some(item => isSettled(item.status))) return list;
+  return list.filter(item => !isSettled(item.status));
+}
+
+export function hasOutboxCapacity(list: PendingMessage[]) {
+  return pruneSettled(list).length < MAX_PENDING;
 }
 
 export function statusLabel(item: Pick<PendingMessage, 'status' | 'deliverAs'>) {
@@ -39,7 +53,9 @@ export function statusLabel(item: Pick<PendingMessage, 'status' | 'deliverAs'>) 
 }
 
 export function addPending(list: PendingMessage[], item: PendingMessage) {
-  return [...list, item].slice(-MAX_PENDING);
+  const active = pruneSettled(list);
+  if (active.length >= MAX_PENDING) return active;
+  return [...active, item];
 }
 
 export function removePending(list: PendingMessage[], id: string) {
@@ -89,7 +105,7 @@ export function restorePending(saved: string | null): PendingMessage[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((item): item is PendingMessage =>
       typeof item?.id === 'string' && typeof item.sessionId === 'string' && typeof item.text === 'string'
-      && DELIVERY_STATUSES.includes(item.status) && item.status !== 'observed').slice(-MAX_PENDING);
+      && DELIVERY_STATUSES.includes(item.status) && !isSettled(item.status));
   } catch {
     // A damaged saved list is dropped; it only mirrors messages shown in this tab.
     return [];

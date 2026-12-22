@@ -92,6 +92,7 @@ test('session UI preserves pending messages, overlay indicators, detached file-c
   assert.match(workspace, /this\.onSend\?\.\(\);/);
   assert.match(workspace, /reconnected && untrack\(\(\) => Boolean\(this\.historyError\)\)/);
   assert.match(workspace, /if \(!this\.canSend\) return;\s*if \(companion\.connection !== 'online'\) \{\s*toasts\.show\('Not connected\. Your draft is still here\.', 'error'\);/);
+  assert.match(workspace, /if \(!hasOutboxCapacity\(companion\.outbox\)\) \{\s*toasts\.show\(OUTBOX_FULL, 'error'\);\s*return;\s*\}/);
 
   assert.match(header, /class="actions"[^]*?onclick=\{openModel\}[^]*?Change model/);
 });
