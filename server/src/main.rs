@@ -91,6 +91,7 @@ struct AppState {
     bridge_client: bridge::BridgeClient,
     /// Caps how many bridged responses are relayed at once.
     bridge_permits: Arc<tokio::sync::Semaphore>,
+    bridge_socket_permits: Arc<tokio::sync::Semaphore>,
     /// Caps how many bridged files are copied at once.
     bridge_copy_permits: Arc<tokio::sync::Semaphore>,
     pairings: Arc<RwLock<HashMap<String, PairingInvite>>>,
@@ -128,6 +129,7 @@ impl AppState {
             bridge: Arc::new(Mutex::new(bridge::Registry::default())),
             bridge_client: bridge::new_client(),
             bridge_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_CONCURRENT_RELAYS)),
+            bridge_socket_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_CONCURRENT_SOCKETS)),
             bridge_copy_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_CONCURRENT_COPIES)),
             pairings: Arc::new(RwLock::new(HashMap::new())),
             code_failures: Arc::new(Mutex::new(Vec::new())),

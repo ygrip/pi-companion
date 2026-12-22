@@ -81,6 +81,10 @@ struct CopyQuota {
 
 const COPY_QUOTA: CopyQuota = CopyQuota { session_bytes: 512 * 1024 * 1024, session_files: 64, total_bytes: 2 * 1024 * 1024 * 1024 };
 
+#[path = "bridge_socket.rs"]
+mod socket;
+pub use socket::MAX_CONCURRENT_SOCKETS;
+
 pub type BridgeClient = Client<HttpConnector, Body>;
 
 pub fn new_client() -> BridgeClient {
@@ -1016,7 +1020,9 @@ fn preflight(request_headers: &HeaderMap) -> Response {
 fn add_isolation_headers(headers: &mut HeaderMap) {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("sandbox allow-scripts allow-forms allow-modals; frame-ancestors 'self'"),
+        // No frame-ancestors: a sandboxed page has an opaque origin, so even 'self' would stop it
+        // framing its own pages. Holding the unguessable token is already full access to them.
+        HeaderValue::from_static("sandbox allow-scripts allow-forms allow-modals"),
     );
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("*"));
@@ -1073,6 +1079,12 @@ fn forwards_request_header(name: &HeaderName) -> bool {
 
 async fn forward(state: &AppState, remote: bool, token: &str, request: Request) -> ApiResult<Response> {
     let endpoint = authorize_endpoint(state, remote, token).await?;
+    if socket::is_websocket(request.headers()) {
+        let prefix = format!("/bridge/{token}");
+        let target = request.uri().path_and_query().map(|value| value.as_str()).unwrap_or_default();
+        let path = target.strip_prefix(&prefix).unwrap_or_default().to_string();
+        return socket::tunnel(state, endpoint, request, &path).await;
+    }
     let permit = state
         .bridge_permits
         .clone()
@@ -1521,7 +1533,7 @@ pub fn rewrite_html(html: &str, prefix: &str, port: u16) -> String {
 const SHIM_TEMPLATE: &str = include_str!("bridge_shim.js");
 
 /// Runtime requests (`fetch`, XHR, `Request`, EventSource, `sendBeacon`, absolute URLs to the
-/// bridged server) are sent through the bridge. WebSockets and workers are not supported.
+/// bridged server) and WebSockets are sent through the bridge. Workers are not supported.
 fn request_shim(prefix: &str, port: u16) -> String {
     let quoted_prefix = serde_json::to_string(prefix).unwrap_or_default();
     let script = SHIM_TEMPLATE.replace("__PREFIX__", &quoted_prefix).replace("__PORT__", &port.to_string());

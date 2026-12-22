@@ -1,8 +1,8 @@
 // Injected into proxied HTML pages. __PREFIX__ and __PORT__ are replaced by the daemon.
 // Sends runtime requests through the bridge: root-relative URLs (which would otherwise reach
 // Companion itself), Request objects, and absolute URLs to the bridged server on any loopback name.
-// WebSockets are not proxied and are left untouched. Workers are not supported: the sandboxed
-// frame has an opaque origin, so browsers refuse to start a worker from a bridge URL.
+// WebSockets to the page's own host or the bridged server are tunnelled too. Workers are not
+// supported: the sandboxed frame has an opaque origin, so browsers refuse to start them.
 (function () {
   var PREFIX = __PREFIX__;
   var PORT = String(__PORT__);
@@ -23,6 +23,35 @@
     var alreadyBridged = url.pathname === PREFIX || url.pathname.indexOf(PREFIX + '/') === 0;
     if (sameOrigin && alreadyBridged) return input;
     return PREFIX + url.pathname + url.search + url.hash;
+  }
+
+  // Scripts usually build socket URLs from `location.host`, which names Companion, not the server.
+  function rewriteSocket(input) {
+    var url;
+    try {
+      url = new URL(String(input), location.href);
+    } catch (error) {
+      return input;
+    }
+    var isSocket = url.protocol === 'ws:' || url.protocol === 'wss:' || url.protocol === 'http:' || url.protocol === 'https:';
+    if (!isSocket) return input;
+    var sameHost = url.host === here.host;
+    var bridgedServer = LOOPBACK_HOSTS[url.hostname] === true && (url.port || '80') === PORT;
+    if (!sameHost && !bridgedServer) return input;
+    var path = url.pathname;
+    if (path !== PREFIX && path.indexOf(PREFIX + '/') !== 0) path = PREFIX + path;
+    var scheme = 'ws://';
+    if (here.protocol === 'https:') scheme = 'wss://';
+    return scheme + here.host + path + url.search;
+  }
+
+  var NativeWebSocket = window.WebSocket;
+  if (typeof NativeWebSocket === 'function') {
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(url, protocols) {
+        super(rewriteSocket(url), protocols);
+      }
+    };
   }
 
   var nativeFetch = window.fetch;

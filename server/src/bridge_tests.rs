@@ -312,7 +312,9 @@ async fn endpoint_proxy_rewrites_pages_and_strips_dangerous_headers() {
     assert!(page.contains(&format!("src=\"{prefix}/main.js\"")), "{page}");
     assert!(page.contains(&format!("href=\"{prefix}/about\"")), "{page}");
     assert!(page.contains("window.fetch"), "request shim injected: {page}");
-    assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().starts_with("sandbox"));
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(policy.starts_with("sandbox"));
+    assert!(!policy.contains("frame-ancestors"), "a sandboxed page must be able to frame its own pages: {policy}");
     assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
     for dropped in ["set-cookie", "x-frame-options", "clear-site-data"] {
         assert!(headers.get(dropped).is_none(), "{dropped} must not reach the browser");
@@ -969,4 +971,47 @@ async fn a_file_copy_in_flight_when_the_session_is_unshared_or_pi_stops_is_not_k
     assert_eq!(files_on_disk(&state, "late-share").await, 0);
     let _ = fs::remove_dir_all(&root).await;
     let _ = fs::remove_dir_all(&state.temp_root).await;
+}
+
+/// Echoes WebSocket text with the Host and Origin the bridge presented.
+async fn socket_upstream() -> SocketAddr {
+    let app = Router::new().route(
+        "/events/{key}",
+        route_get(|upgrade: axum::extract::WebSocketUpgrade, headers: HeaderMap| async move {
+            let seen = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or("none").to_string();
+            let context = format!("host={} origin={} cookie={}", seen("host"), seen("origin"), seen("cookie"));
+            upgrade.on_upgrade(move |mut socket| async move {
+                while let Some(Ok(axum::extract::ws::Message::Text(text))) = socket.recv().await {
+                    let reply = format!("{text} {context}");
+                    if socket.send(axum::extract::ws::Message::Text(reply.into())).await.is_err() {
+                        break;
+                    }
+                }
+            })
+        }),
+    );
+    serve(app).await
+}
+
+#[tokio::test]
+async fn a_bridged_page_can_open_websockets_that_end_with_the_link() {
+    let Workspace { state, .. } = workspace("socket", false).await;
+    let daemon = serve(local_router(state.clone())).await;
+    let server = socket_upstream().await;
+    let origin = format!("http://127.0.0.1:{}", server.port());
+    agent_says(&state, "socket", &format!("Review at {origin}/")).await;
+    let open = bridge_post(None, None, "/api/sessions/socket/bridge/endpoint", json!({ "url": format!("{origin}/") }));
+    let (status, _, body) = send(&local_router(state.clone()), open).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let prefix = serde_json::from_str::<Value>(&body).unwrap()["path"].as_str().unwrap().trim_end_matches('/').to_string();
+
+    let mut socket = ws_connect(daemon, &format!("{prefix}/events/one"), Some("null"), None).await.unwrap();
+    socket.send(tokio_tungstenite::tungstenite::Message::text("hello")).await.unwrap();
+    let echoed = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    assert_eq!(echoed.as_str(), format!("hello host=127.0.0.1:{} origin={origin} cookie=none", server.port()));
+    assert!(ws_connect(daemon, "/bridge/nope/events/one", Some("null"), None).await.is_err());
+
+    state.bridge.lock().await.revoke_session("socket");
+    let closed = tokio::time::timeout(Duration::from_secs(2), socket.next()).await.expect("the tunnel closes on revocation");
+    assert!(!matches!(closed, Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))));
 }
