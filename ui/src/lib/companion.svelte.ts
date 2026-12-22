@@ -39,6 +39,11 @@ function newRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+function optionalText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  return undefined;
+}
+
 class Companion {
   booted = $state(false);
   bootError = $state('');
@@ -499,7 +504,7 @@ class Companion {
       this.diffs = { ...this.diffs, [sessionId]: { staged: Boolean(inner.staged), text: inner.diff ?? '', at: Date.now(), error,
         worktree, branch, previousBranch: this.previousBranch(sessionId, worktree, branch),
         head: typeof inner.head === 'string' ? inner.head : undefined,
-        revision: typeof inner.revision === 'string' ? inner.revision : undefined,
+        revision: optionalText(inner.revision),
         baseline: inner.baseline && typeof inner.baseline === 'object' ? inner.baseline : undefined,
         stale: inner.stale === true, committed: inner.committed === true,
         worktrees: Array.isArray(inner.worktrees) ? inner.worktrees : previous?.worktrees,

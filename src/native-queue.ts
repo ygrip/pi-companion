@@ -51,6 +51,7 @@ export class NativeQueue {
     if (waiting.length !== 1) return undefined;
     return this.remove(waiting[0]);
   }
+
   /** Pi delivers every steer before any follow-up, each in arrival order. */
   private deliveryOrder() {
     const steers = this.messages.filter(message => message.deliverAs === 'steer');
@@ -63,4 +64,3 @@ export class NativeQueue {
     return message;
   }
 }
-
