@@ -2,22 +2,27 @@
 // Typecheck and run the extension suite against exact published Pi releases, in throwaway copies.
 // Usage: npm run test:pi-matrix [-- 1.4.0 1.11.0]
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const supported = ['1.4.0', '1.8.0', '1.11.0'];
 const versions = process.argv.slice(2).length ? process.argv.slice(2) : supported;
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const skipped = new Set(['node_modules', '.git', 'target', 'web-dist', '.svelte-kit']);
+/** Tracked and new files only: ignored build output and captures can be gigabytes. */
+function repositoryFiles() {
+  const listing = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' });
+  return listing.split('\0').filter(file => file && existsSync(join(root, file)));
+}
 
 function copyRepository(destination) {
-  cpSync(root, destination, {
-    recursive: true,
-    filter: source => relative(root, source) === '' || !skipped.has(basename(source))
-  });
+  for (const file of repositoryFiles()) {
+    const target = join(destination, file);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(root, file), target);
+  }
 }
 
 function pinPi(directory, version) {
