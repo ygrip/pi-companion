@@ -1,0 +1,31 @@
+test/workspace-runtime.test.ts
+  3e7f8f7a31a2d759 109-110,247-248
+server/src/receipts_tests.rs
+  3e7f8f7a31a2d759 88-117
+ui/src/lib/companion.svelte.ts
+  3e7f8f7a31a2d759 491-493,556
+server/src/main.rs
+  3e7f8f7a31a2d759 2,90,131,1227,1261-1262,1269,1327-1329,1373-1380,1523
+server/src/diff_routes.rs
+  3e7f8f7a31a2d759 1-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.23",
+  "base_commit_sha": "c446c1eb6343f908651e63ee0a5652eb9f412d32",
+  "prompts": {
+    "3e7f8f7a31a2d759": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d61e444f-45fc-44a3-946f-abe8062475aa",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "ygrip <yunaz.gilang@gmail.com>",
+      "messages": [],
+      "total_additions": 137,
+      "total_deletions": 7,
+      "accepted_lines": 135,
+      "overriden_lines": 0
+    }
+  }
+}
