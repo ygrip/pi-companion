@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { page } from '$app/state';
   import { beforeNavigate } from '$app/navigation';
   import ArtifactPreview from '#lib/ArtifactPreview.svelte';
@@ -27,7 +27,8 @@
   import { isShellTool, shellLabel } from '#lib/shell-activity.ts';
   import type { TempFile } from '#lib/types.ts';
   import { attachmentPrompt, canPreviewAttachment, validateAttachment } from '#lib/attachments.ts';
-  import { filterChangedFiles, numberDiffLines, replacementDiff, splitChangedFiles } from '#lib/diff.ts';
+  import { replacementDiff } from '#lib/diff.ts';
+  import Changes from '#lib/changes/Changes.svelte';
 
   /** A tool entry's body is its arguments, then "\n→ " and the result once it finishes. */
   function toolParts(entry: ActivityEntry) {
@@ -185,7 +186,6 @@
   let fileSource = $state<'all' | 'agent' | 'user'>('all');
   const filteredFiles = $derived(files.filter(file => (fileSource === 'all' || file.source === fileSource)
     && file.name.toLocaleLowerCase().includes(fileFilter.trim().toLocaleLowerCase())));
-  const diff = $derived(companion.diffs[id]);
 
   let tab = $state<Tab>('activity');
   let prompt = $state('');
@@ -203,9 +203,6 @@
   let steer = $state(false);
   let mode = $state<'auto' | 'plan'>('auto');
   let menuEl = $state<HTMLDetailsElement | null>(null);
-  let staged = $state(false);
-  let diffScope = $state<'session' | 'worktree'>('session');
-  let reviewWorktree = $state<string | undefined>();
   let submitting = $state(false);
   let compactRequest = $state(false);
   let modelPicker = $state<ModelPicker | null>(null);
@@ -330,12 +327,6 @@
   let attachments = $state<DraftAttachment[]>([]);
   const uploading = $derived(attachments.filter((attachment) => attachment.status === 'uploading').length);
   const invalidAttachments = $derived(attachments.some((attachment) => attachment.status === 'error'));
-  let diffFilter = $state('');
-  let selectedDiffPath = $state('');
-  const changedFiles = $derived(splitChangedFiles(diff?.text ?? '', diff?.files));
-  const shownChangedFiles = $derived(filterChangedFiles(changedFiles, diffFilter));
-  const selectedDiffFile = $derived(shownChangedFiles.find(file => file.path === selectedDiffPath) ?? shownChangedFiles[0]);
-  const selectedDiffIndex = $derived(shownChangedFiles.findIndex(file => file === selectedDiffFile));
 
   function releasePreviews(items = attachments) {
     for (const item of items) if (item.preview) URL.revokeObjectURL(item.preview);
@@ -380,11 +371,6 @@
     draftGeneration += 1;
     fileSource = 'all';
     fileFilter = '';
-    diffFilter = '';
-    staged = false;
-    diffScope = 'session';
-    reviewWorktree = undefined;
-    selectedDiffPath = '';
     submitting = false;
     compactRequest = false;
     changingModel = false;
@@ -461,15 +447,10 @@
   function selectTab(next: Tab) {
     if (readOnly && next !== 'activity') return;
     if (menuEl) menuEl.open = false;
+    if (tab === 'changes' && next === 'activity') void tick().then(focusSessionMenu);
     tab = next;
     if (next === 'files') void companion.refreshFiles(id).catch(() => {});
   }
-
-  // Re-request the patch when a workspace or session reconnects while review is open.
-  $effect(() => {
-    if (tab !== 'changes' || readOnly || ended || reconnecting || companion.connection !== 'online') return;
-    untrack(() => { if (session) loadDiff(); });
-  });
 
   function menuKey(event: KeyboardEvent) {
     if (event.key !== 'Escape' || !menuEl?.open) return;
@@ -579,15 +560,6 @@
     promptEl.style.height = Math.min(promptEl.scrollHeight, Math.max(80, Math.min(180, innerHeight * 0.24))) + 'px';
   }
 
-  function loadDiff(nextStaged = staged, worktree = reviewWorktree ?? diff?.worktree, scope = diffScope) {
-    if (readOnly || ended || reconnecting) return;
-    if (reviewWorktree !== worktree) selectedDiffPath = '';
-    staged = nextStaged;
-    reviewWorktree = worktree;
-    diffScope = scope;
-    if (!companion.requestDiff(id, nextStaged, worktree, scope)) toasts.show('Not connected.', 'error');
-  }
-
   async function uploadFiles(list: FileList | File[] | null | undefined) {
     if (!list || readOnly || ended || reconnecting) return;
     const targetSession = id;
@@ -658,7 +630,6 @@
     user: '❯'
   };
 
-  const diffStats = $derived({ add: changedFiles.reduce((total, file) => total + file.additions, 0), del: changedFiles.reduce((total, file) => total + file.deletions, 0), files: changedFiles.length });
 </script>
 
 <svelte:window onkeydown={menuKey} onpointerdown={closeMenuOutside} />
@@ -714,7 +685,7 @@
         <div class="menu-actions">
           {#if !readOnly}
             <button type="button" class="btn btn-ghost" onclick={() => selectTab('files')}><Icon name="folder" size={16} />Shared files{#if files.length}<span class="badge count quiet">{files.length}</span>{/if}</button>
-            <button type="button" class="btn btn-ghost" onclick={() => selectTab('changes')}><Icon name="diff" size={16} />Review changes{#if diffStats.files}<span class="badge count quiet">{diffStats.files}</span>{/if}</button>
+            <button type="button" class="btn btn-ghost" onclick={() => selectTab('changes')}><Icon name="diff" size={16} />Review changes</button>
             {#if session.commands?.some(command => command.name === 'compact' && command.source === 'native')}
               <button type="button" class="btn btn-ghost" disabled={!canCompact} onclick={compactSession} title={canCompact ? 'Summarize earlier context without deleting session history' : 'Available when Pi is connected and idle'}><Icon name="compact" size={16} />{session.compacting ? 'Compacting session…' : 'Compact session'}</button>
             {/if}
@@ -1026,85 +997,9 @@
             {/if}
           </div>
         {:else if tab === 'changes'}
-          <div class="changes">
-            <div class="changes-bar">
-              <div class="segmented" role="group" aria-label="Which changes">
-                <button aria-pressed={!staged} disabled={ended} onclick={() => loadDiff(false)}>Unstaged</button>
-                <button aria-pressed={staged} disabled={ended} onclick={() => loadDiff(true)}>Staged</button>
-              </div>
-              <details class="review-options">
-                <summary class="btn btn-ghost" aria-label="Review options and warnings"><Icon name="settings" size={16} /><span>Options</span>{#if diffFilter}<span class="filter-active" aria-label="File filter active"></span>{/if}</summary>
-                <div class="review-options-body">
-                  <div class="worktree-bar">
-                    <label for="changes-worktree">Worktree</label>
-                    <select id="changes-worktree" class="input" value={reviewWorktree ?? diff?.worktree ?? ''} disabled={ended || reconnecting || !diff?.worktrees?.length} onchange={event => loadDiff(staged, event.currentTarget.value, 'worktree')}>
-                      {#if !diff?.worktrees?.length}<option value="">Session directory</option>{/if}
-                      {#each diff?.worktrees ?? [] as tree (tree.path)}<option value={tree.path} disabled={Boolean(tree.error)}>{tree.branch} · {prettyPath(tree.path)}</option>{/each}
-                    </select>
-                  </div>
-                  <div class="segmented" role="group" aria-label="Change scope">
-                    <button type="button" aria-pressed={diffScope === 'session'} disabled={ended || reconnecting} onclick={() => loadDiff(staged, reviewWorktree, 'session')}>Session edits</button>
-                    <button type="button" aria-pressed={diffScope === 'worktree'} disabled={ended || reconnecting} onclick={() => loadDiff(staged, reviewWorktree, 'worktree')}>Entire worktree</button>
-                  </div>
-                  <p class="scope-note">{diff?.scope === 'session' ? 'Shows Git changes for files edited in the current session branch.' : 'Shows Git changes in the selected worktree.'}</p>
-
-                  {#if diff?.warnings?.length}<p class="diff-warning" role="status">{diff.warnings.join(' ')}</p>{/if}
-                </div>
-              </details>
-              <button class="btn btn-ghost btn-icon refresh" aria-label="Refresh changes" onclick={() => loadDiff()} disabled={ended}><Icon name="refresh" size={16} /></button>
-            </div>
-            {#if changedFiles.length || diffFilter}
-              <div class="diff-overview">
-                <label class="diff-filter"><Icon name="search" size={16} /><span class="sr-only">Filter changed files</span><input class="input" type="search" placeholder="Filter changed files…" bind:value={diffFilter} /></label>
-                <p class="diff-count diff-total" aria-live="polite">
-                  <span>{#if diffFilter}{shownChangedFiles.length} of {/if}{diffStats.files} {diffStats.files === 1 ? 'file' : 'files'}</span>
-                  <span class="diff-delta"><span class="plus" aria-label="{diffStats.add} additions">+{diffStats.add}</span><span class="minus" aria-label="{diffStats.del} deletions">−{diffStats.del}</span></span>
-                </p>
-              </div>
-            {/if}
-            {#if shownChangedFiles.length}
-              <nav class="diff-navigation" aria-label="Changed file navigation">
-                <label for="changes-file" class="sr-only">Select changed file</label>
-                <select id="changes-file" class="input" value={selectedDiffFile?.path ?? ''} onchange={event => (selectedDiffPath = event.currentTarget.value)}>
-                  {#each shownChangedFiles as file (file.id)}<option value={file.path}>{file.path}{file.isNew ? ' · New' : ''}{file.binary ? ' · Binary' : ''}</option>{/each}
-                </select>
-                <span class="diff-count">{selectedDiffIndex + 1} / {shownChangedFiles.length}</span>
-                <button class="btn btn-icon" aria-label="Previous changed file" disabled={selectedDiffIndex <= 0} onclick={() => (selectedDiffPath = shownChangedFiles[selectedDiffIndex - 1].path)}>↑</button>
-                <button class="btn btn-icon" aria-label="Next changed file" disabled={selectedDiffIndex >= shownChangedFiles.length - 1} onclick={() => (selectedDiffPath = shownChangedFiles[selectedDiffIndex + 1].path)}>↓</button>
-              </nav>
-            {/if}
-            {#key `${diff?.worktree}:${staged}:${selectedDiffFile?.id}`}
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users must be able to scroll this region) -->
-            <div class="diff scroll" tabindex="0" role="region" aria-label="Changed files">
-              {#if !diff || diff.loading}
-                <p class="subtle none">{ended ? 'Changes are unavailable after the session ends.' : companion.connection !== 'online' ? 'Reconnect to your workspace to load changes.' : 'Loading changes…'}</p>
-              {:else if diff.error}<p class="subtle none">Changes unavailable. {diff.error}</p>
-              {:else if !changedFiles.length}
-                <div class="none">
-                  <p>No {diff.staged ? 'staged' : 'unstaged'} changes{diff.scope === 'session' ? ' in files with recorded session edits' : ''}.</p>
-                  {#if diff.scope === 'session' && !ended && !reconnecting}
-                    <button type="button" class="btn btn-sm" onclick={() => loadDiff(staged, reviewWorktree, 'worktree')}>Review entire worktree</button>
-                  {/if}
-                </div>
-              {:else if !shownChangedFiles.length}<div class="none"><p>No changed files match “{diffFilter}”.</p><button type="button" class="btn btn-sm" onclick={() => (diffFilter = '')}>Clear file filter</button></div>
-              {:else}
-                {#each selectedDiffFile ? [selectedDiffFile] : [] as file (file.id)}
-                  <details class="diff-file" open>
-                    <summary class="diff-file-head">
-                      <Icon name="chevron" size={16} class="diff-caret" />
-                      <div class="diff-label"><strong><Icon name="file" size={16} /><code>{file.path}</code></strong>{#if file.oldPath && file.newPath && file.oldPath !== file.newPath}<span class="diff-rename">{file.isCopy ? 'Copied from' : 'Renamed from'} <code>{file.oldPath}</code></span>{/if}</div>
-                      <span class="file-change-counts">{#if file.isNew}<span class="chip new-file">New</span>{/if}{#if file.binary}<span class="chip">Binary file</span>{:else if file.previewUnavailable}<span class="chip">No preview</span>{:else}<span class="chip plus">+{file.additions}</span><span class="chip minus">−{file.deletions}</span>{/if}</span>
-                    </summary>
-                    <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users must be able to scroll long patch lines) -->
-                    <div class="diff-code scroll-x" tabindex="0" role="region" aria-label="Patch for {file.path}">
-                      <pre>{#each numberDiffLines(file) as line, index (`${file.id}:${index}`)}<span class="diff-line {line.lineClass}" class:add={line.lineClass === 'add'} class:del={line.lineClass === 'del'} class:hunk={line.lineClass === 'hunk'}><span class="diff-line-number">{line.oldLine ?? ''}</span><span class="diff-line-number">{line.newLine ?? ''}</span><span class="diff-line-text">{line.text || ' '}</span></span>{/each}</pre>
-                    </div>
-                  </details>
-                {/each}
-              {/if}
-            </div>
-            {/key}
-          </div>
+          {#key id}
+            <Changes {id} {ended} {readOnly} {reconnecting} />
+          {/key}
         {/if}
       </div>
 
@@ -2005,115 +1900,6 @@
     white-space: nowrap;
   }
 
-  .none {
-    padding: 16px 20px;
-    font-size: 0.9rem;
-  }
-
-  /* ---------- Changes ---------- */
-
-  .changes {
-    flex: 1 1 0;
-    min-height: 0;
-    min-width: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .changes-bar {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
-  }
-  .changes-bar .segmented { min-width: 0; }
-  .changes-bar .segmented button { padding-inline: 10px; min-height: 44px; }
-  .review-options { position: static; }
-  .review-options > summary { list-style: none; min-height: 44px; padding-inline: 10px; }
-  .review-options > summary::-webkit-details-marker { display: none; }
-  .review-options > summary::before { display: none; }
-  .review-options[open] > summary { background: var(--accent-soft); }
-  .review-options-body { position: absolute; top: 62px; right: 8px; left: 8px; z-index: 5; display: grid; gap: 12px; max-height: min(420px, 55dvh); overflow: auto; padding: 16px; border: 1px solid var(--border-strong); border-radius: 16px; background: var(--surface); box-shadow: var(--clay-raised); }
-  .scope-note, .diff-warning { margin: 0; color: var(--text-2); font-size: .75rem; line-height: 1.5; }
-  .diff-warning { color: var(--warning, var(--text-2)); }
-  .filter-active { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-
-  .refresh {
-    margin-left: auto;
-  }
-
-  .plus { color: var(--ok); }
-  .minus { color: var(--danger); }
-
-  .diff {
-    flex: 1 1 0;
-    min-height: 0;
-    min-width: 0;
-    background: var(--code-bg);
-  }
-
-  .worktree-bar { display: grid; gap: 6px; min-width: 0; }
-  .worktree-bar label { color: var(--text-2); font-size: 0.75rem; }
-  .worktree-bar select { width: 100%; min-width: 0; min-height: 44px; }
-  .new-file { color: var(--accent-text); }
-  .diff-filter { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-  .diff-filter input { width: 100%; min-width: 0; min-height: 44px; }
-  .diff-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
-  .diff-overview .diff-filter { flex: 1 1 11rem; }
-  .diff-count { flex: none; color: var(--text-2); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
-  .diff-total, .diff-delta { display: flex; align-items: center; gap: 10px; margin: 0; }
-  .diff-delta { padding: 3px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-  .diff-navigation { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-  .diff-navigation select { flex: 1; width: 0; min-width: 0; min-height: 44px; }
-  .diff-navigation button { flex: none; min-width: 44px; min-height: 44px; }
-  .diff-file { margin: 12px; min-width: 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); }
-  .diff-file + .diff-file { margin-top: 20px; }
-  .diff-file-head { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 12px; border-bottom: 1px solid var(--border-strong); background: var(--surface-2); cursor: pointer; list-style: none; }
-  .diff-file-head::-webkit-details-marker { display: none; }
-  .diff-file-head:hover { background: var(--surface-3); }
-  .diff-file[open] :global(.diff-caret) { rotate: 90deg; }
-  .diff-label { flex: 1; min-width: 0; }
-  .diff-label strong { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; }
-  .diff-label strong :global(svg) { flex: none; color: var(--accent-text); }
-  .diff-file-head code { overflow-wrap: anywhere; white-space: normal; }
-  .diff-rename { display: block; margin-top: 4px; color: var(--text-3); font-size: 0.75rem; }
-  .file-change-counts { display: flex; gap: 6px; flex: none; }
-  .diff-code { min-width: 0; }
-  .diff pre { margin: 0; padding: 10px 0; width: max-content; min-width: 100%; font-size: 0.8rem; line-height: 1.55; }
-
-  .diff pre > .diff-line {
-    display: grid;
-    grid-template-columns: 4ch 4ch minmax(max-content, 1fr);
-    min-height: 1.55em;
-    white-space: pre;
-  }
-  .diff-line-number { position: sticky; left: 0; display: block; padding: 0 6px; border-right: 1px solid var(--border); background: var(--surface-2); color: var(--text-3); text-align: right; user-select: none; }
-  .diff-line-text { padding: 0 12px; white-space: pre; }
-  .diff-line.hunk { position: sticky; left: 0; display: block; padding: 2px 12px; background: var(--surface-3); color: var(--accent-text); }
-  .diff-line.file-header { padding: 0 12px; color: var(--text-2); }
-
-  .diff .add {
-    background: var(--diff-add);
-    color: var(--ok);
-  }
-
-  .diff .del {
-    background: var(--diff-del);
-    color: var(--danger);
-  }
-
-  .diff .hunk {
-    color: var(--accent-text);
-  }
-
-  .diff .file-header {
-    color: var(--text);
-    font-weight: 700;
-  }
-
   .composer {
     flex: none;
     min-width: 0;
@@ -2211,16 +1997,6 @@
     .detail { padding: 4px 8px 8px; gap: 4px; }
     .reviewing > .head { display: none; }
     .reviewing .accessory-head { min-height: 44px; }
-    .diff-file { margin: 6px; border-radius: 10px; }
-    .diff-file-head { padding: 8px; gap: 6px; align-items: flex-start; }
-    .diff-file-head code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .diff-label strong { font-size: .75rem; }
-    .file-change-counts { gap: 4px; }
-    .file-change-counts .chip { padding: 3px 5px; font-size: .65rem; box-shadow: none; }
-    .diff-navigation { padding: 6px; }
-    .changes-bar { padding-inline: 6px; }
-    .review-options > summary > span:not(.filter-active) { display: none; }
-    .diff pre > span { padding-inline: 12px; }
     .title { font-size: 0.98rem; }
     .title button { padding: 0 2px; }
     .head { gap: 8px; }

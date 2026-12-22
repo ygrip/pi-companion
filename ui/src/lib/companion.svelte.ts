@@ -7,7 +7,7 @@ import { LiveConnection, type Connection } from './connection.ts';
 export type { Connection } from './connection.ts';
 import { ApiError, WorkspaceConnectionError, unreachableMessage, workspaceRequest } from './workspace-connection.ts';
 export { ApiError } from './workspace-connection.ts';
-import type { AskAnswers, AskRequest, GitWorktree, PairedDevice, Pairing, Session, SettingsResponse, Settings, TempFile, ChangedEntry, GitBaseline } from './types.ts';
+import type { AskAnswers, AskRequest, Diff, PairedDevice, Pairing, Session, SettingsResponse, Settings, TempFile } from './types.ts';
 
 /**
  * Single live connection to the daemon, shared by every page.
@@ -20,10 +20,6 @@ import type { AskAnswers, AskRequest, GitWorktree, PairedDevice, Pairing, Sessio
  */
 const TOKEN_KEY = 'piCompanionDeviceToken';
 
-type Diff = { staged: boolean; text: string; at: number; error?: string; scope?: 'session'; files?: ChangedEntry[]; worktree?: string; branch?: string; worktrees?: GitWorktree[]; warnings?: string[]; loading?: boolean;
-  head?: string; baseline?: GitBaseline; stale?: boolean; committed?: boolean;
-  /** Set when the selected worktree moved to another branch since it was last shown. */
-  previousBranch?: string };
 export type DiffRequestOptions = { reveal?: string; committed?: boolean };
 type SessionDelta =
   | { type: 'usage.snapshot'; session: UsageSnapshot }

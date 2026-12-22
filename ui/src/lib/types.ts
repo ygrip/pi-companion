@@ -38,6 +38,25 @@ export type ChangedEntry = {
   attribution?: 'session' | 'unknown';
 };
 
+export type Diff = {
+  staged: boolean;
+  text: string;
+  at: number;
+  error?: string;
+  scope?: 'session';
+  files?: ChangedEntry[];
+  worktree?: string;
+  branch?: string;
+  worktrees?: GitWorktree[];
+  warnings?: string[];
+  loading?: boolean;
+  head?: string;
+  baseline?: GitBaseline;
+  stale?: boolean;
+  committed?: boolean;
+  previousBranch?: string;
+};
+
 export type GitBaseline =
   | { ref: string; base: string; ahead: number; commits: { oid: string; subject: string }[] }
   | { missing: string };

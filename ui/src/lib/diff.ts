@@ -125,10 +125,12 @@ export function splitChangedFiles(text: string, inventory?: { path: string; untr
 export type NumberedDiffLine = { text: string; oldLine: number | null; newLine: number | null; lineClass: DiffLineClass };
 
 /** Assign old/new source line numbers to patch lines; metadata stays unnumbered. */
-export function numberDiffLines(file: ChangedFile): NumberedDiffLine[] {
+export function numberDiffLines(file: ChangedFile, limit = file.lines.length): NumberedDiffLine[] {
   let oldLine: number | null = null;
   let newLine: number | null = null;
-  return file.lines.map((text, index) => {
+  let lines = file.lines;
+  if (limit < lines.length) lines = lines.slice(0, limit);
+  return lines.map((text, index) => {
     const lineClass = file.lineClasses[index];
     if (lineClass === 'hunk') {
       // Combined hunks have multiple parents and cannot use a two-column gutter.
@@ -192,7 +194,8 @@ export function replacementDiff(before: string | undefined, after: string | unde
   ];
 }
 
-export function filterChangedFiles(files: ChangedFile[], query: string): ChangedFile[] {
+export function filterChangedFiles<T extends ChangedFile>(files: T[], query: string): T[] {
   const needle = query.trim().toLowerCase();
-  return needle ? files.filter((file) => `${file.path}\n${file.oldPath}\n${file.newPath}`.toLowerCase().includes(needle)) : files;
+  if (!needle) return files;
+  return files.filter(file => `${file.path}\n${file.oldPath}\n${file.newPath}`.toLowerCase().includes(needle));
 }

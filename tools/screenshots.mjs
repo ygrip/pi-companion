@@ -10,6 +10,7 @@
 // and set CHROME to a Chrome/Chromium executable if Playwright's browser is not installed.
 import { spawn, execFileSync } from 'node:child_process';
 import { checkAutomationWorkspace } from './check-automation-workspace.mjs';
+import { changesFixture, checkChanges } from './check-changes.mjs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,7 +60,7 @@ const DIFF = `diff --git a/src/billing/invoice.ts b/src/billing/invoice.ts
 index 3f1c2aa..8b9d0e1 100644
 --- a/src/billing/invoice.ts
 +++ b/src/billing/invoice.ts
-@@ -12,9 +12,14 @@ export function totalFor(lines: InvoiceLine[]) {
+@@ -12,2 +12,6 @@ export function totalFor(lines: InvoiceLine[]) {
 -  return lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
 +  const subtotal = lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
 +  const discount = lines.some((line) => line.coupon) ? subtotal * 0.1 : 0;
@@ -71,7 +72,7 @@ diff --git a/src/billing/invoice.test.ts b/src/billing/invoice.test.ts
 index 51ab0c3..77e2f10 100644
 --- a/src/billing/invoice.test.ts
 +++ b/src/billing/invoice.test.ts
-@@ -40,3 +40,10 @@ describe('totalFor', () => {
+@@ -40,2 +40,8 @@ describe('totalFor', () => {
    it('sums lines', () => expect(totalFor(lines)).toBe(42));
 +  it('applies a coupon once', () => {
 +    expect(totalFor([{ price: 20, quantity: 1, coupon: 'WELCOME' }])).toBe(18);
@@ -87,13 +88,14 @@ async function bridge(session, events = []) {
   const ws = new WebSocket(`ws://${ADMIN}/ws/bridge/${session.id}`);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
   const send = (message) => ws.send(JSON.stringify(message));
+  const demo = { ws, send, updated: false };
   ws.onmessage = (event) => {
     const message = JSON.parse(String(event.data));
-    if (message.type === 'command' && message.command?.type === 'git_diff') send({ type: 'git.diff', staged: Boolean(message.command.staged), diff: DIFF });
+    if (message.type === 'command' && message.command?.type === 'git_diff') send(changesFixture(message.command, DIFF, demo.updated));
   };
   send({ type: 'register', session });
   for (const [event, payload] of events) send({ type: 'event', event, payload });
-  return { ws, send };
+  return demo;
 }
 
 const tool = (id, toolName, args, result, input) => [
@@ -208,7 +210,7 @@ async function settle(page, ms = 1200) {
 
 try {
   await waitForDaemon();
-  await bridge(sessions.billing, billingEvents);
+  const billing = await bridge(sessions.billing, billingEvents);
   await bridge({ ...sessions.billing, id: 'demo-automated', name: 'Pull request review', shortTitle: 'Reviewing new commits', readOnly: true, automationId: 'demo-review', automationRunId: 'demo-run-23' }, [['agent.start', {}], ['assistant.delta', { kind: 'text', delta: 'I’m reviewing the new commits. I’ll share the results when the checks are finished.' }]]);
   await bridge(sessions.docs, [['agent.start', {}], ['assistant.delta', { kind: 'text', delta: 'Draft is ready. Before I polish it, one question about tone.' }], ['agent.end', {}]]);
   await bridge(sessions.mobile, mobileEvents);
@@ -304,6 +306,8 @@ try {
     await page.locator('#prompt').press('Tab');
     if (await page.locator('#prompt').inputValue() !== '/review ') throw new Error('Slash selection failed');
     await page.locator('#prompt').fill('');
+    await page.locator('summary[aria-label="Session options"]').click();
+    await checkChanges(page, shot, false, billing);
     await context.close();
   }
 
@@ -322,9 +326,7 @@ try {
     await page.locator('summary[aria-label="Session options"]').click();
     await sleep(300);
     await shot(page, 'session-menu');
-    await page.locator('.menu-actions button', { hasText: 'Changes' }).click();
-    await settle(page);
-    await shot(page, 'changes');
+    await checkChanges(page, shot, true, billing);
 
     await page.goto(BASE + '/sessions/demo-billing');
     await settle(page);
