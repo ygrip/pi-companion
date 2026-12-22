@@ -19,6 +19,14 @@ export function contextUsage(context: SessionTelemetry['context'] | null): strin
   return counts && percentage ? `${percentage} · ${counts}` : percentage || counts || 'Unavailable';
 }
 
+/** Consumption the session cannot tie to a provider or account. */
+export function unattributedUsage(unattributed: SessionTelemetry['unattributed'] | null): string {
+  const parts: string[] = [];
+  if (nonnegative(unattributed?.tokens) && unattributed.tokens > 0) parts.push(`${count(unattributed.tokens)} tokens`);
+  if (nonnegative(unattributed?.cost) && unattributed.cost > 0) parts.push(estimatedCost({ amount: unattributed.cost }));
+  return parts.join(' · ');
+}
+
 export function estimatedCost(cost: SessionTelemetry['cost'] | null): string {
   if (!cost || !nonnegative(cost.amount)) return 'Unavailable';
   const currency = cost.currency?.trim().toUpperCase() || 'USD';

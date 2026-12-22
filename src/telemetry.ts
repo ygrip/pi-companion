@@ -48,6 +48,60 @@ export function normalizeTelemetry(value: unknown, source = "extension", now = D
   return result;
 }
 
+type Consumption = { tokens: number; cost: number; hasTokens: boolean; hasCost: boolean };
+
+const noConsumption = (): Consumption => ({ tokens: 0, cost: 0, hasTokens: false, hasCost: false });
+
+function tokenCount(usage: Record<string, unknown>) {
+  const total = number(usage.totalTokens);
+  if (total !== undefined) return total;
+  const pieces = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].map(number);
+  if (pieces.every(value => value === undefined)) return undefined;
+  return pieces.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+}
+
+/** The usage an entry carries and the provider it names, if it names one. */
+function entryUsage(entry: unknown): { usage: Record<string, unknown>; provider?: string } | undefined {
+  const raw = record(entry);
+  if (!raw) return undefined;
+  let source: Record<string, unknown> | undefined;
+  let namesProvider = raw.type === "usage";
+  if (raw.type === "message") {
+    source = record(raw.message);
+    // A tool result's usage belongs to whatever the tool ran, not to the session's provider.
+    namesProvider = source?.role === "assistant";
+  }
+  if (raw.type === "usage" || raw.type === "compaction" || raw.type === "branch_summary") source = raw;
+  const usage = record(source?.usage);
+  if (!source || !usage) return undefined;
+  if (!namesProvider) return { usage };
+  return { usage, provider: text(source.provider) };
+}
+
+/**
+ * Split session totals by the provider each record names. Summaries and tool results name
+ * none, so they are reported as unattributed instead of being guessed from the current model.
+ */
+export function consumptionByProvider(entries: readonly unknown[]) {
+  const totals = new Map<string, Consumption>();
+  const unattributed = noConsumption();
+  for (const entry of entries) {
+    const found = entryUsage(entry);
+    if (!found) continue;
+    const tokens = tokenCount(found.usage);
+    const cost = number(record(found.usage.cost)?.total);
+    if (tokens === undefined && cost === undefined) continue;
+    let total = unattributed;
+    if (found.provider) {
+      total = totals.get(found.provider) ?? noConsumption();
+      totals.set(found.provider, total);
+    }
+    if (tokens !== undefined) { total.tokens += tokens; total.hasTokens = true; }
+    if (cost !== undefined) { total.cost += cost; total.hasCost = true; }
+  }
+  return { totals, unattributed };
+}
+
 /** Independent sources may supply different fields; one broken/missing adapter cannot erase another. */
 export class TelemetryRelay {
   private sources = new Map<string, { telemetry: SessionTelemetry; contextAt?: number; costAt?: number }>();
@@ -157,29 +211,12 @@ export class TelemetryRelay {
     // Native session entries are available without another plugin. They report actual
     // consumption, not provider subscription limits, and must never fabricate quotas.
     try {
-      const totals = new Map<string, { tokens: number; cost: number; hasTokens: boolean; hasCost: boolean }>();
-      for (const entry of ctx?.sessionManager?.getEntries?.() ?? []) {
-        const raw = record(entry);
-        if (raw?.type !== "message") continue;
-        const message = record(raw.message);
-        if (message?.role !== "assistant") continue;
-        const provider = text(message.provider);
-        const usage = record(message.usage);
-        if (!provider || !usage) continue;
-        const pieces = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].map(number);
-        const tokens = number(usage.totalTokens) ?? (pieces.some(value => value !== undefined)
-          ? pieces.reduce<number>((sum, value) => sum + (value ?? 0), 0) : undefined);
-        const cost = number(record(usage.cost)?.total);
-        if (tokens === undefined && cost === undefined) continue;
-        const total = totals.get(provider) ?? { tokens: 0, cost: 0, hasTokens: false, hasCost: false };
-        if (tokens !== undefined) { total.tokens += tokens; total.hasTokens = true; }
-        if (cost !== undefined) { total.cost += cost; total.hasCost = true; }
-        totals.set(provider, total);
-      }
+      const { totals, unattributed } = consumptionByProvider(ctx?.sessionManager?.getEntries?.() ?? []);
       for (const [provider, total] of totals) {
         const fingerprint = JSON.stringify(total);
         const cached = this.nativeUsage.get(provider);
-        const updatedAt = cached?.fingerprint === fingerprint ? cached.updatedAt : new Date(now).toISOString();
+        let updatedAt = new Date(now).toISOString();
+        if (cached?.fingerprint === fingerprint) updatedAt = cached.updatedAt;
         this.nativeUsage.set(provider, { fingerprint, updatedAt });
         const old = providers.get(provider);
         providers.set(provider, {
@@ -190,6 +227,10 @@ export class TelemetryRelay {
         });
       }
       if (providers.size) result.providers = [...providers.values()];
+      const unknown: NonNullable<SessionTelemetry["unattributed"]> = {};
+      if (unattributed.hasTokens) unknown.tokens = unattributed.tokens;
+      if (unattributed.hasCost) unknown.cost = unattributed.cost;
+      if (unattributed.hasTokens || unattributed.hasCost) result.unattributed = unknown;
     } catch { /* Keep independently reported quota snapshots if native entries are unavailable. */ }
     return result;
   }

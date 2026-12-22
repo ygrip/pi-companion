@@ -194,6 +194,10 @@ Credential locations and key files are listed without content, matching the file
 
 Loopback URLs that Pi or its tools print (a dev server, a `lavish-axi` review) are listed above the conversation, even when the tool output that printed them is collapsed. Opening one asks first, then serves it through the short-lived bridge. The bridge carries requests, event streams and WebSockets, so live reload and review pages work from a paired device. Pages still run sandboxed with an opaque origin, so ones that depend on cookies, `localStorage` or workers may not work fully.
 
+## What the usage numbers cover
+
+The session cost is the sum of every usage record Pi keeps: replies, tool results, compaction and branch summaries, and `usage` records. Provider rows include only records that name their provider; the rest is shown as *Unattributed usage* rather than charged to whichever model is selected now. Title inference is recorded in the originating session on Pi releases that have `appendUsage` (1.11). Pi does not tell extensions whether a request is billed as subscription or pay-as-you-go, so Companion does not claim either. Quota bars are account limits reported by other extensions, not session consumption.
+
 ## Questions from Pi
 
 Pi's `companion_ask_user` tool asks one to four questions at once. Each question can offer options with descriptions, allow several choices (`multiSelect`), and accept a free-text "Other" answer; a question without options is free text. The browser shows them in a bottom sheet within thumb reach; "Later" hides it until you tap the waiting-question badge.

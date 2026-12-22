@@ -54,6 +54,8 @@ export type SessionTelemetry = {
   context?: { tokens?: number; window?: number; percent?: number; source?: string };
   cost?: { amount: number; currency?: string; source?: string };
   providers?: ProviderUsage[];
+  /** Session consumption that names no provider, such as compaction summaries. */
+  unattributed?: { tokens?: number; cost?: number };
 };
 
 export type TerminalPopup = { id: string; lines: string[]; width: number };

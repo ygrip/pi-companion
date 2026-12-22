@@ -13,7 +13,7 @@ import type { CompactionDetails, CompactionOutcome, CompactionUpdate } from "./c
 import { runAsSubmission, SubmissionTracker, type InputObservation } from "./submissions.ts";
 import { sessionChangedPaths } from "./session-changes.js";
 import { normalizeTasks, sessionTasks } from "./session-tasks.js";
-import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY } from "./title.js";
+import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY, type TitleUsage } from "./title.js";
 import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile, ThinkingLevel } from "./protocol.js";
 
 export class CompanionBridge implements AskChannel {
@@ -114,6 +114,13 @@ export class CompanionBridge implements AskChannel {
     return cwd.split(/[\\/]/).filter(Boolean).pop() || "Pi";
   }
 
+  /** Count the title request in the session that asked for it, never in a replacement. */
+  private recordTitleUsage(sessionId: string | undefined, usage: TitleUsage) {
+    const api = this.pi as ExtensionAPI & { appendUsage?: (record: unknown) => void };
+    if (this.closed || !api.appendUsage || this.ctx?.sessionManager?.getSessionId?.() !== sessionId) return;
+    try { api.appendUsage(usage); } catch { /* A stale runtime cannot record usage. */ }
+  }
+
   /** Summarise long first prompts with the session's model, only while the session is shared. */
   private scheduleTitleInference(prompt: string) {
     const ctx = this.ctx;
@@ -121,7 +128,8 @@ export class CompanionBridge implements AskChannel {
     const key = promptKey(prompt);
     if (this.inferredTitles.has(key) || this.inferringTitles.has(key) || !needsInference(prompt)) return;
     this.inferringTitles.add(key);
-    void inferTitle(ctx, prompt).then(title => {
+    const sessionId = ctx.sessionManager?.getSessionId?.();
+    void inferTitle(ctx, prompt, undefined, usage => this.recordTitleUsage(sessionId, usage)).then(title => {
       this.inferringTitles.delete(key);
       if (this.closed) return;
       // Cache failures in memory only, so a broken provider is not retried every refresh

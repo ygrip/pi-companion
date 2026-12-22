@@ -73,11 +73,14 @@ const PROMPT = [
   "Reply with the title only.",
 ].join(" ");
 
+/** What the title request consumed, in the shape of Pi's usage records. */
+export type TitleUsage = { kind: "title"; provider: string; model: string; usage: unknown };
+
 /**
  * Ask the session's own model for a concise title. Best effort: returns "" on any failure,
  * missing credentials, or timeout, so the caller keeps the heuristic title.
  */
-export async function inferTitle(ctx: ExtensionContext, prompt: string, timeoutMs = 20_000): Promise<string> {
+export async function inferTitle(ctx: ExtensionContext, prompt: string, timeoutMs = 20_000, onUsage?: (usage: TitleUsage) => void): Promise<string> {
   const registry = ctx.modelRegistry;
   const model = ctx.model;
   if (!registry || !model || typeof registry.complete !== "function") return "";
@@ -87,6 +90,8 @@ export async function inferTitle(ctx: ExtensionContext, prompt: string, timeoutM
     const response = await registry.complete(model, {
       messages: [{ role: "user", content: [{ type: "text", text: `${PROMPT}\n\n<request>\n${request}\n</request>` }], timestamp: Date.now() }],
     }, { maxTokens: 1024, cacheRetention: "none", signal: AbortSignal.timeout(timeoutMs) });
+    const usage = (response as { usage?: unknown } | undefined)?.usage;
+    if (usage) onUsage?.({ kind: "title", provider: model.provider, model: model.id, usage });
     const text = (response?.content ?? [])
       .filter((part): part is { type: "text"; text: string } => part?.type === "text")
       .map(part => part.text).join("\n");

@@ -19,7 +19,7 @@
   import ArchiveSession from '#lib/ArchiveSession.svelte';
   import { companion } from '#lib/companion.svelte.ts';
   import { elapsedTime, formatBytes, prettyPath, relativeTime, sessionTitle, statusLabel } from '#lib/format.ts';
-  import { contextUsage, estimatedCost } from '#lib/usage.ts';
+  import { contextUsage, estimatedCost, unattributedUsage } from '#lib/usage.ts';
   import { prettify, renderMarkdown } from '#lib/markdown.ts';
   import { errorMessage, toasts } from '#lib/toast.svelte.ts';
   import type { ActivityEntry } from '#lib/activity.ts';
@@ -746,6 +746,7 @@
         {#if session.effort}<div><dt>Thinking effort</dt><dd>{session.effort}</dd></div>{/if}
         <div><dt>Context{ended ? ' (last report)' : ''}</dt><dd title={session.telemetry?.context?.source}>{contextUsage(session.telemetry?.context)}</dd></div>
         <div><dt>Estimated cost</dt><dd title={session.telemetry?.cost?.source}>{estimatedCost(session.telemetry?.cost)}</dd></div>
+        {#if unattributedUsage(session.telemetry?.unattributed)}<div><dt title="Compaction, branch summaries and tool results do not name a provider. Included in the total, not in any provider.">Unattributed usage</dt><dd>{unattributedUsage(session.telemetry?.unattributed)}</dd></div>{/if}
         {#if companion.isAdmin}
           <div class="session-path"><dt>Sharing</dt><dd>{session.remoteEnabled ? 'Shared with devices' : 'Not shared · run /companion'}</dd></div>
         {/if}
