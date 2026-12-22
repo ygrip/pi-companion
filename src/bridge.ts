@@ -12,7 +12,7 @@ import { runAsSubmission, SubmissionTracker, type InputObservation } from "./sub
 import { sessionChangedPaths } from "./session-changes.js";
 import { normalizeTasks, sessionTasks } from "./session-tasks.js";
 import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY } from "./title.js";
-import type { AskAnswers, AskRequest, BridgeMessage, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile } from "./protocol.js";
+import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile } from "./protocol.js";
 
 export class CompanionBridge implements AskChannel {
   private pendingPrompt?: string;
@@ -46,6 +46,7 @@ export class CompanionBridge implements AskChannel {
   private lastWarning = "";
   private tempFiles: TempFile[] = [];
   private asks = new Map<string, { request: AskRequest; settle: (answers: AskAnswers | null | undefined) => void }>();
+  private readonly diffRequests = new Map<string, AbortController>();
   private readonly submissions = new SubmissionTracker(submission => this.publishSubmission(submission));
   private compacting = false;
   private shareEpoch = 0;
@@ -498,7 +499,7 @@ export class CompanionBridge implements AskChannel {
         break;
       }
       case "git_diff":
-        await this.sendGitDiff(Boolean(command.staged), command.worktree, command.requestId, command.scope, command.reveal);
+        await this.sendGitDiff(command);
         break;
       case "popup_input":
         this.popups.input(command.popupId, command.data);
@@ -681,16 +682,27 @@ export class CompanionBridge implements AskChannel {
     }
   }
 
-  private async sendGitDiff(staged: boolean, worktree?: string, requestId?: string, scope?: "session" | "worktree", reveal?: string) {
+  private async sendGitDiff(command: Extract<BrowserCommand, { type: "git_diff" }>) {
+    const { worktree, requestId, scope, reveal, committed, supersedes } = command;
+    const staged = Boolean(command.staged);
+    // A device that moved on cancels its own earlier request, not another device's.
+    if (supersedes) this.diffRequests.get(supersedes)?.abort();
+    const cancellation = new AbortController();
+    if (requestId) this.diffRequests.set(requestId, cancellation);
     try {
       const cwd = this.ctx?.cwd ?? process.cwd();
       const manager = this.ctx?.sessionManager;
-      const paths = scope === "worktree" ? undefined : sessionChangedPaths(manager?.getBranch?.() ?? manager?.getEntries?.() ?? [], cwd);
-      const changes = await readGitChanges(cwd, staged, worktree, paths, reveal);
+      const touched = sessionChangedPaths(manager?.getBranch?.() ?? manager?.getEntries?.() ?? [], cwd);
+      // The whole worktree is the authoritative view; the session filter is opt-in.
+      let filter: string[] | undefined;
+      if (scope === "session") filter = touched;
+      const changes = await readGitChanges(cwd, staged, worktree, filter, { reveal, committed, attributedPaths: touched, signal: cancellation.signal });
       this.send({ type: "git.diff", staged, requestId, ...changes });
     } catch (error) {
       // Reported with the diff (shown as a toast), never as a session activity error.
       this.send({ type: "git.diff", staged, requestId, diff: "", error: gitChangesError(error) });
+    } finally {
+      if (requestId) this.diffRequests.delete(requestId);
     }
   }
 }

@@ -182,6 +182,14 @@ Every message sent from a paired device keeps one ID and shows what is actually 
 
 Pi's extension `sendUserMessage` returns nothing and has no queue disposition event, so Companion correlates its own submissions through the `input`, `before_agent_start`, `message_start` and `agent_settled` hooks. Another extension that swallows a message, a prompt that fails before a run starts, or messages restored to the terminal editor therefore end as *Not confirmed* or *Cancelled*. Companion never edits or submits the terminal editor. A stable submission ID and a queue disposition event in Pi's extension API would remove this inference.
 
+## Reviewing changes
+
+Changes reads the selected Git worktree itself (staged, unstaged, new, deleted and renamed files), so shell, delegate and your own edits are all included. Files this session recorded editing are labelled, but a label never claims that every line in the file came from the agent. **Session edits** narrows the view to those files. **Committed** compares the branch with its upstream, or else its default branch, and says so when there is nothing to compare with.
+
+The selected worktree is read first under one deadline; other worktrees that are slow or missing are listed as not checked. A view that changed while it was being read is marked so.
+
+Credential locations and key files are listed without content, matching the file bridge. Names or changes that merely look secret are withheld until you ask for that one file. This is a safety net, not secret detection.
+
 ## Questions from Pi
 
 Pi's `companion_ask_user` tool asks one to four questions at once. Each question can offer options with descriptions, allow several choices (`multiSelect`), and accept a free-text "Other" answer; a question without options is free text. The browser shows them in a bottom sheet within thumb reach; "Later" hides it until you tap the waiting-question badge.

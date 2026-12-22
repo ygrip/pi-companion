@@ -111,8 +111,15 @@ export type ChangedEntry = {
   untracked: boolean;
   /** Content withheld: `confirm` can be requested for this file, `blocked` cannot. */
   omitted?: 'blocked' | 'confirm';
+  /** `session`: this session recorded editing the file; its changes may still include yours. */
+  attribution?: 'session' | 'unknown';
 };
-export type GitChanges = { scope?: 'session'; diff: string; files: ChangedEntry[]; worktree: string; branch: string; worktrees: GitWorktree[]; warnings: string[] };
+
+/** What commits on the branch are compared with, or why they cannot be compared. */
+export type GitBaseline =
+  | { ref: string; base: string; ahead: number; commits: { oid: string; subject: string }[] }
+  | { missing: string };
+export type GitChanges = { scope?: 'session'; diff: string; files: ChangedEntry[]; worktree: string; branch: string; worktrees: GitWorktree[]; warnings: string[]; head?: string; baseline?: GitBaseline; stale?: boolean; committed?: boolean };
 
 export type BrowserCommand =
   | { type: "popup_input"; popupId: string; data: string }
@@ -124,7 +131,7 @@ export type BrowserCommand =
   | { type: "model_select"; modelId: string }
   | { type: "quota_refresh"; requestId: string }
   | { type: "plan"; text?: string }
-  | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string; scope?: "session" | "worktree"; reveal?: string }
+  | { type: "git_diff"; staged?: boolean; worktree?: string; requestId?: string; scope?: "session" | "worktree"; reveal?: string; committed?: boolean; supersedes?: string }
   | { type: "ask_answer"; requestId: string; answers: AskAnswers }
   | { type: "ask_cancel"; requestId: string };
 

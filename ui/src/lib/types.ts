@@ -29,6 +29,19 @@ export type AutomationRun = {
 
 export type GitWorktree = { path: string; branch: string; changedFiles: number | null; stagedFiles: number | null; unstagedFiles: number | null; error?: string };
 
+export type ChangedEntry = {
+  path: string;
+  untracked: boolean;
+  /** Content withheld: `confirm` can be requested for this file, `blocked` cannot. */
+  omitted?: 'blocked' | 'confirm';
+  /** `session`: this session recorded editing the file; its changes may still include yours. */
+  attribution?: 'session' | 'unknown';
+};
+
+export type GitBaseline =
+  | { ref: string; base: string; ahead: number; commits: { oid: string; subject: string }[] }
+  | { missing: string };
+
 export type UsageWindow = { usedPercent: number; resetsAt?: string };
 
 /** Provider account limits, reported by any compatible extension. */

@@ -61,10 +61,10 @@ test('a sibling worktree follows the same policy', async () => {
 });
 
 test('asking for one file reveals only a heuristic match, never a credential file', async () => {
-  const revealed = await readGitChanges(repository, false, undefined, undefined, 'config.ts');
+  const revealed = await readGitChanges(repository, false, undefined, undefined, { reveal: 'config.ts' });
   assert.ok(revealed.diff.includes(TOKEN));
   assert.equal(revealed.diff.includes('hunter2hunter2'), false);
-  const blocked = await readGitChanges(repository, false, undefined, undefined, '.env');
+  const blocked = await readGitChanges(repository, false, undefined, undefined, { reveal: '.env' });
   assert.equal(blocked.diff.includes('env-value-123'), false);
 });
 

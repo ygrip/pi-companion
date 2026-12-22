@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { readGitChanges } from '../src/git-changes.ts';
+import { createGitRunner, GitDeadlineError } from '../src/git-run.ts';
 import { splitChangedFiles } from '../ui/src/lib/diff.ts';
 
 const exec = promisify(execFile);
@@ -280,7 +281,8 @@ test('Changes refreshes on open and distinguishes active session lineage from ex
   assert.match(page, /<details class="review-options">/);
   assert.match(page, />Session edits<\/button>/);
   assert.match(page, />Entire worktree<\/button>/);
-  assert.match(bridge, /scope === "worktree" \? undefined : sessionChangedPaths\(manager\?\.getBranch\?\.\(\)/);
+  assert.match(bridge, /const touched = sessionChangedPaths\(manager\?\.getBranch\?\.\(\)/);
+  assert.match(bridge, /if \(scope === "session"\) filter = touched;/);
   assert.match(page, /diff\?\.scope === 'session'/);
   assert.match(page, /class:reviewing=\{tab === 'changes'\}/);
   assert.match(store, /scope: inner\.scope === 'session'/);
@@ -291,3 +293,78 @@ test('Changes refreshes on open and distinguishes active session lineage from ex
   assert.match(page, /selectedDiffFile \? \[selectedDiffFile\] : \[\]/);
   assert.match(page, /splitChangedFiles\(diff\?\.text \?\? '', diff\?\.files\)/);
 });
+
+const names = (changes: Awaited<ReturnType<typeof readGitChanges>>) => changes.files.map(file => file.path).sort();
+
+test('commits stay reviewable against an explicit baseline after the tree is clean', () => repository(async (repo, directory) => {
+  const worker = join(directory, 'worker');
+  await git(repo, 'branch', '-M', 'main');
+  await git(repo, 'worktree', 'add', '-q', '-b', 'feature', worker, 'HEAD');
+  await writeFile(join(worker, 'tracked.txt'), 'committed by the agent\n');
+  await git(worker, 'commit', '-qam', 'agent change');
+  const clean = await readGitChanges(repo, false, worker);
+  assert.deepEqual(clean.files, []);
+  assert.ok(clean.baseline && 'ref' in clean.baseline);
+  assert.equal(clean.baseline.ref, 'main');
+  assert.equal(clean.baseline.ahead, 1);
+  assert.equal(clean.baseline.commits[0].subject, 'agent change');
+  const committed = await readGitChanges(repo, false, worker, undefined, { committed: true });
+  assert.deepEqual(names(committed), ['tracked.txt']);
+  assert.match(committed.diff, /\+committed by the agent/);
+  const onMain = await readGitChanges(repo, false);
+  assert.ok(onMain.baseline && 'missing' in onMain.baseline, 'no upstream is stated, not shown as clean');
+}));
+
+test('the whole worktree shows shell edits and renames, and labels what the session recorded', () => repository(async repo => {
+  await writeFile(join(repo, 'agent.txt'), 'by the session\n');
+  await writeFile(join(repo, 'shell.txt'), 'by a shell command\n');
+  await git(repo, 'mv', 'tracked.txt', 'renamed.txt');
+  const changes = await readGitChanges(repo, false, undefined, undefined, { attributedPaths: ['agent.txt'] });
+  const status = (await git(repo, 'status', '--porcelain', '--untracked-files=all')).stdout;
+  assert.deepEqual(names(changes), ['agent.txt', 'shell.txt']);
+  for (const path of names(changes)) assert.ok(status.includes(path), path);
+  assert.deepEqual(Object.fromEntries(changes.files.map(file => [file.path, file.attribution])), { 'agent.txt': 'session', 'shell.txt': 'unknown' });
+  assert.deepEqual(names(await readGitChanges(repo, true)), ['renamed.txt']);
+}));
+
+test('a slow or missing sibling never delays or replaces the selected worktree', () => repository(async (repo, directory) => {
+  const slow = join(directory, 'slow');
+  const gone = join(directory, 'gone');
+  await git(repo, 'worktree', 'add', '-q', '-b', 'slow', slow, 'HEAD');
+  await git(repo, 'worktree', 'add', '-q', '-b', 'gone', gone, 'HEAD');
+  await rm(gone, { recursive: true, force: true });
+  await writeFile(join(repo, 'tracked.txt'), 'selected\n');
+  const createRunner: typeof createGitRunner = (deadline, signal) => {
+    const run = createGitRunner(deadline, signal);
+    return async (cwd, args) => {
+      if (cwd !== slow) return run(cwd, args);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now())));
+      throw new GitDeadlineError();
+    };
+  };
+  const changes = await readGitChanges(repo, false, undefined, undefined, { createRunner, siblingBudgetMs: 400 });
+  assert.match(changes.diff, /\+selected/);
+  assert.match(changes.worktrees.find(tree => tree.path === slow)?.error ?? '', /too long/);
+  assert.ok(changes.worktrees.find(tree => tree.path === gone)?.error);
+  await assert.rejects(readGitChanges(repo, false, gone));
+  await assert.rejects(readGitChanges(repo, false, undefined, undefined, { budgetMs: 0 }), /did not finish in time/);
+}));
+
+test('a cancelled request stops and a file written mid-read is reported as stale', () => repository(async repo => {
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await assert.rejects(readGitChanges(repo, false, undefined, undefined, { signal: cancelled.signal }));
+  await writeFile(join(repo, 'tracked.txt'), 'first\n');
+  let writes = 0;
+  const createRunner: typeof createGitRunner = (deadline, signal) => {
+    const run = createGitRunner(deadline, signal);
+    return async (cwd, args) => {
+      const output = await run(cwd, args);
+      if (args[0] === 'diff') await writeFile(join(repo, 'tracked.txt'), 'write ' + 'x'.repeat(++writes) + '\n');
+      return output;
+    };
+  };
+  const changes = await readGitChanges(repo, false, undefined, undefined, { createRunner });
+  assert.equal(changes.stale, true);
+  assert.ok(changes.warnings.some(warning => warning.includes('changed while this was loading')));
+}));

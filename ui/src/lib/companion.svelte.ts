@@ -6,7 +6,7 @@ import { LiveConnection, type Connection } from './connection.ts';
 export type { Connection } from './connection.ts';
 import { ApiError, WorkspaceConnectionError, unreachableMessage, workspaceRequest } from './workspace-connection.ts';
 export { ApiError } from './workspace-connection.ts';
-import type { AskAnswers, AskRequest, GitWorktree, PairedDevice, Pairing, Session, SettingsResponse, Settings, TempFile } from './types.ts';
+import type { AskAnswers, AskRequest, GitWorktree, PairedDevice, Pairing, Session, SettingsResponse, Settings, TempFile, ChangedEntry, GitBaseline } from './types.ts';
 
 /**
  * Single live connection to the daemon, shared by every page.
@@ -19,7 +19,11 @@ import type { AskAnswers, AskRequest, GitWorktree, PairedDevice, Pairing, Sessio
  */
 const TOKEN_KEY = 'piCompanionDeviceToken';
 
-type Diff = { staged: boolean; text: string; at: number; error?: string; scope?: 'session'; files?: { path: string; untracked: boolean }[]; worktree?: string; branch?: string; worktrees?: GitWorktree[]; warnings?: string[]; loading?: boolean };
+type Diff = { staged: boolean; text: string; at: number; error?: string; scope?: 'session'; files?: ChangedEntry[]; worktree?: string; branch?: string; worktrees?: GitWorktree[]; warnings?: string[]; loading?: boolean;
+  head?: string; baseline?: GitBaseline; stale?: boolean; committed?: boolean;
+  /** Set when the selected worktree moved to another branch since it was last shown. */
+  previousBranch?: string };
+export type DiffRequestOptions = { reveal?: string; committed?: boolean };
 type SessionDelta =
   | { type: 'usage.snapshot'; session: UsageSnapshot }
   | { type: 'session.register'; session: Session }
@@ -55,6 +59,7 @@ class Companion {
   diffs = $state.raw<Record<string, Diff>>({});
   private quotaResults = $state.raw<Record<string, QuotaRefreshResult[]>>({});
   private diffRequests = new Map<string, string>();
+  private shownBranches = new Map<string, string>();
   private diffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sessionRefresh?: Promise<void>;
   private sessionBuffer?: SessionDelta[];
@@ -483,9 +488,13 @@ class Companion {
       this.clearDiffTimer(sessionId);
       const error = typeof inner.error === 'string' ? inner.error : undefined;
       const previous = this.diffs[sessionId];
+      const worktree = typeof inner.worktree === 'string' ? inner.worktree : previous?.worktree;
+      const branch = typeof inner.branch === 'string' ? inner.branch : undefined;
       this.diffs = { ...this.diffs, [sessionId]: { staged: Boolean(inner.staged), text: inner.diff ?? '', at: Date.now(), error,
-        worktree: typeof inner.worktree === 'string' ? inner.worktree : previous?.worktree,
-        branch: typeof inner.branch === 'string' ? inner.branch : undefined,
+        worktree, branch, previousBranch: this.previousBranch(sessionId, worktree, branch),
+        head: typeof inner.head === 'string' ? inner.head : undefined,
+        baseline: inner.baseline && typeof inner.baseline === 'object' ? inner.baseline : undefined,
+        stale: inner.stale === true, committed: inner.committed === true,
         worktrees: Array.isArray(inner.worktrees) ? inner.worktrees : previous?.worktrees,
         files: Array.isArray(inner.files) ? inner.files : undefined,
         scope: inner.scope === 'session' ? 'session' : undefined,
@@ -508,12 +517,22 @@ class Companion {
     return this.quotaResults[sessionId]?.find(result => result.requestId === requestId);
   }
 
-  requestDiff(sessionId: string, staged: boolean, worktree?: string, scope: "session" | "worktree" = "session"): boolean {
+  private previousBranch(sessionId: string, worktree?: string, branch?: string) {
+    if (!worktree || !branch) return undefined;
+    const key = sessionId + '\n' + worktree;
+    const before = this.shownBranches.get(key);
+    this.shownBranches.set(key, branch);
+    if (before && before !== branch) return before;
+    return undefined;
+  }
+
+  requestDiff(sessionId: string, staged: boolean, worktree?: string, scope: "session" | "worktree" = "worktree", options: DiffRequestOptions = {}): boolean {
     const requestId = newRequestId();
-    if (!this.send(sessionId, { type: 'git_diff', staged, worktree, requestId, scope })) return false;
+    const supersedes = this.diffRequests.get(sessionId);
+    if (!this.send(sessionId, { type: 'git_diff', staged, worktree, requestId, scope, supersedes, ...options })) return false;
     this.diffRequests.set(sessionId, requestId);
     const previous = this.diffs[sessionId];
-    this.diffs = { ...this.diffs, [sessionId]: { staged, text: '', at: Date.now(), worktree: worktree ?? previous?.worktree,
+    this.diffs = { ...this.diffs, [sessionId]: { staged, text: '', at: Date.now(), committed: options.committed, worktree: worktree ?? previous?.worktree,
       branch: previous?.worktree === worktree ? previous?.branch : undefined, worktrees: previous?.worktrees, loading: true } };
     this.clearDiffTimer(sessionId);
     this.diffTimers.set(sessionId, setTimeout(() => {
