@@ -1,0 +1,31 @@
+src/bridge.ts
+  3e7f8f7a31a2d759 19-20
+server/src/submission_ids.rs
+  3e7f8f7a31a2d759 1-45
+server/src/receipts_tests.rs
+  3e7f8f7a31a2d759 26,33-34,37,41,118-133,135-144
+server/src/main.rs
+  3e7f8f7a31a2d759 4,1169,1195,1197,1336-1338,1372
+server/src/receipts.rs
+  3e7f8f7a31a2d759 8-9,27-28,81,95,97,100,114-115,122-123,131,133,137,139,193,212-213,215-217,227
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.23",
+  "base_commit_sha": "17f6848297ba6d6022801f269cce94447cf877aa",
+  "prompts": {
+    "3e7f8f7a31a2d759": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d61e444f-45fc-44a3-946f-abe8062475aa",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "ygrip <yunaz.gilang@gmail.com>",
+      "messages": [],
+      "total_additions": 111,
+      "total_deletions": 25,
+      "accepted_lines": 111,
+      "overriden_lines": 0
+    }
+  }
+}
