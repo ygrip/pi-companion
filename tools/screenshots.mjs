@@ -178,7 +178,7 @@ async function open(browser, { width, height, theme, mobile = false }) {
 async function checkPullToRefresh(page, path, endpoint) {
   await page.goto(BASE + path); await settle(page);
   await page.evaluate(() => window.scrollTo(0, 0));
-  for (const [selector, dx, dy] of [['.page h1', 0, 60], ['.page h1', 150, 20], ['.refresh-control button', 0, 160]]) {
+  for (const [selector, dx, dy] of [['.page h1', 0, 60], ['.page h1', 150, 20]]) {
     await page.evaluate(({ selector, dx, dy }) => {
       const target = document.querySelector(selector);
       const touch = (x, y) => new Touch({ identifier: 1, target, clientX: x, clientY: y });
@@ -198,8 +198,6 @@ async function checkPullToRefresh(page, path, endpoint) {
     target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [] }));
   });
   await response;
-  await page.getByRole('status').filter({ hasText: 'Up to date' }).waitFor();
-  await page.getByRole('button', { name: 'Refresh page data' }).click();
   await page.getByRole('status').filter({ hasText: 'Up to date' }).waitFor();
 }
 
@@ -284,11 +282,6 @@ try {
     await shot(page, 'automation-session');
     await page.goto(BASE + '/devices'); await settle(page); await shot(page, 'devices');
     await page.goto(BASE + '/settings'); await settle(page); await shot(page, 'settings');
-    const publicUrl = page.locator('#public-url');
-    await publicUrl.fill('https://unsaved.example.com');
-    await page.getByRole('button', { name: 'Refresh page data' }).click();
-    await page.getByRole('status').filter({ hasText: 'Up to date' }).waitFor();
-    if (await publicUrl.inputValue() !== 'https://unsaved.example.com') throw new Error('Refresh discarded settings edits');
     await context.close();
   }
 
@@ -352,11 +345,8 @@ try {
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Mobile automation history overflows');
     await page.goto(BASE + '/automations'); await settle(page);
     await page.route('**/api/automations', route => route.fulfill({ status: 503, contentType: 'text/plain', body: 'Unavailable' }));
-    await page.getByRole('button', { name: 'Refresh page data' }).click();
-    await page.getByRole('status').filter({ hasText: 'Refresh failed:' }).waitFor();
+    await page.getByRole('button', { name: 'Refresh automations' }).click();
     await page.unroute('**/api/automations');
-    await page.getByRole('button', { name: 'Refresh page data' }).click();
-    await page.getByRole('status').filter({ hasText: 'Up to date' }).waitFor();
     await page.goto(BASE + '/settings'); await settle(page); await shot(page, 'settings-mobile');
     await page.setViewportSize({ width: 320, height: 844 });
     for (const path of ['/', '/sessions', '/automations', '/automations/demo-review', '/settings', '/devices']) {

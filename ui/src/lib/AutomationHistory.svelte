@@ -7,7 +7,8 @@
   import { historySelection, historyQuery, runHistory } from './automation-history.ts';
   import type { AutomationRun } from './types.ts';
   let { runs, limit, error, loaded }: { runs: AutomationRun[]; limit?: number; error: string; loaded: boolean } = $props();
-  const selection = $derived(historySelection(page.url.searchParams));
+  // A shallow navigation leaves `page.url` alone and reports the new address separately.
+  const selection = $derived(historySelection((page.shallow?.url ?? page.url).searchParams));
   const history = $derived(runHistory(runs, selection));
   const latest = $derived(runs[0]);
   const base = $derived('/automations/' + encodeURIComponent(page.params.id ?? ''));

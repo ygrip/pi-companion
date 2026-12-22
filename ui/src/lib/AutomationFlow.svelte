@@ -45,7 +45,7 @@
   .timeline { margin: 14px 0; border-block: 1px solid var(--border); }
   .phase + .phase { border-top: 1px solid var(--border); }
   .timeline summary { min-height: 44px; padding: 12px 0; line-height: 1.6; }
-  .step-dot { display: inline-grid; margin: 0 10px 0 4px; }
+  .timeline summary .step-dot { display: inline-grid; margin: 0 10px 0 4px; vertical-align: middle; }
   .total { float: right; color: var(--text-2); padding: 5px; }
   p, li, .branch { font-size: .8rem; color: var(--text-2); line-height: 1.6; }
   p { margin: 0 0 10px; }
