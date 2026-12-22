@@ -10,6 +10,8 @@ const MAX_PER_SESSION: usize = 100;
 const MAX_WAITING_PER_SESSION: usize = 32;
 const MAX_TOTAL: usize = 2000;
 
+const NO_OWNER: &str = "";
+
 const DISPATCHED: &str = "dispatched";
 const QUEUED: &str = "queued";
 const OBSERVED: &str = "observed";
@@ -86,6 +88,9 @@ impl Store {
 
     /// Apply what Pi reported. Returns whether the message became observed just now.
     pub fn report(&mut self, session_id: &str, request_id: &str, status: &str, message: Option<&str>, now_ms: u64) -> bool {
+        if status == DISPATCHED || status == QUEUED {
+            self.adopt(session_id, request_id, status, now_ms);
+        }
         let mut newly_observed = false;
         for receipt in self.receipts.iter_mut().filter(|r| r.session_id == session_id && r.request_id == request_id) {
             if !receipt.can_become(status) {
@@ -97,6 +102,23 @@ impl Store {
             receipt.updated_ms = now_ms;
         }
         newly_observed
+    }
+
+    /// A restarted daemon has no receipt for a message Pi still holds. Without one, its later
+    /// observation would not reach the feed. No device owns it, so it is never listed.
+    fn adopt(&mut self, session_id: &str, request_id: &str, status: &str, now_ms: u64) {
+        if self.receipts.iter().any(|r| r.session_id == session_id && r.request_id == request_id) {
+            return;
+        }
+        self.make_room(session_id);
+        self.receipts.push(Receipt {
+            owner: NO_OWNER.into(),
+            session_id: session_id.into(),
+            request_id: request_id.into(),
+            status: status.into(),
+            message: None,
+            updated_ms: now_ms,
+        });
     }
 
     /// An older bridge only answers accepted or rejected.

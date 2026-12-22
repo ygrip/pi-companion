@@ -1454,7 +1454,11 @@ async fn bridge_socket(socket: WebSocket, session_id: String, state: AppState) {
                 let snapshot_submissions = snapshot.get("submissions").cloned();
                 {
                     let mut sessions = state.sessions.write().await;
-                    sessions.insert(session_id.clone(), Session { snapshot: snapshot.clone(), command_tx: Some(command_tx.clone()) });
+                    let previous = sessions.insert(session_id.clone(), Session { snapshot: snapshot.clone(), command_tx: Some(command_tx.clone()) });
+                    // The old socket's close will be ignored, so settle its waiting messages here.
+                    if previous.is_some_and(|session| session.command_tx.is_some()) {
+                        state.receipts.lock().await.disconnected(&session_id, now_millis());
+                    }
                     state.reconnect_epochs.lock().await.remove(&session_id);
                     broadcast(&state, serde_json::json!({ "type": "session.register", "session": snapshot }));
                 }

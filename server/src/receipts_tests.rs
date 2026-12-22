@@ -49,3 +49,39 @@ async fn a_repeated_request_is_dispatched_once_and_shown_once_after_pi_takes_it(
     assert_eq!(receipts[0]["status"], "observed");
     assert_eq!(receipts[1]["status"], "unconfirmed", "a lost bridge never turns into success");
 }
+
+#[tokio::test]
+async fn a_message_pending_across_a_daemon_restart_is_shown_once_pi_takes_it() {
+    let state = test_state();
+    let addr = serve(local_router(state.clone())).await;
+    let mut browser = ws_connect(addr, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    // A fresh daemon learns of the waiting message only from the bridge.
+    let mut pi = bridge(addr, "s1", false).await;
+    send_json(&mut pi, submissions("submission-1", "queued")).await;
+    send_json(&mut pi, submissions("submission-1", "observed")).await;
+    let shown = next_matching(&mut browser, |v| v["type"] == "bridge.event").await;
+    assert_eq!(shown["message"]["payload"]["requestId"], "submission-1");
+
+    // A final status for an unknown message is old news and is not replayed.
+    send_json(&mut pi, submissions("submission-0", "observed")).await;
+    send_json(&mut pi, json!({ "type": "session.update", "session": { "status": "idle" } })).await;
+    next_matching(&mut browser, |v| v["patch"]["status"] == "idle").await;
+    assert_eq!(state.activity.read().await.snapshot("s1")["messages"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn replacing_a_live_bridge_socket_settles_its_waiting_messages() {
+    let state = test_state();
+    let addr = serve(local_router(state.clone())).await;
+    let mut browser = ws_connect(addr, "/ws/browser", Some(CONSOLE_ORIGIN), None).await.unwrap();
+    let mut old = bridge(addr, "s1", false).await;
+    next_matching(&mut browser, |v| v["type"] == "session.register").await;
+    send_json(&mut browser, prompt("submission-1")).await;
+    next_matching(&mut old, |v| v["type"] == "command").await;
+
+    let _new = bridge(addr, "s1", false).await;
+    next_matching(&mut browser, |v| v["type"] == "session.register").await;
+    let (_, body) = call(&local_router(state.clone()), get("/api/sessions/s1/submissions", Some(CONSOLE_ORIGIN), None)).await;
+    let receipts: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(receipts[0]["status"], "unconfirmed");
+}
