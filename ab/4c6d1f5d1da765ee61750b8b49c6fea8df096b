@@ -1,0 +1,25 @@
+server/src/bridge_tests.rs
+  3e7f8f7a31a2d759 1014-1018,1023-1079
+server/src/bridge_socket.rs
+  3e7f8f7a31a2d759 13,48-82,88-95,114-118,122,129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.23",
+  "base_commit_sha": "ab4c6d1f5d1da765ee61750b8b49c6fea8df096b",
+  "prompts": {
+    "3e7f8f7a31a2d759": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d61e444f-45fc-44a3-946f-abe8062475aa",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "ygrip <yunaz.gilang@gmail.com>",
+      "messages": [],
+      "total_additions": 113,
+      "total_deletions": 8,
+      "accepted_lines": 113,
+      "overriden_lines": 0
+    }
+  }
+}
