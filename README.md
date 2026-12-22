@@ -451,6 +451,18 @@ Use this only when developing Pi Companion itself. A published install does not 
 
 Requirements: Node 22.19+ (matching Pi 1.4.0) and stable Rust.
 
+### Supported Pi versions
+
+The peer dependency stays `*`, as Pi requires for packages. Compatibility is only claimed for the exact releases below, each checked by `npm run test:pi-matrix` (typecheck, the extension suite and a native round trip in a real Pi session with a scripted model):
+
+| Pi | Status |
+| --- | --- |
+| 1.4.0 | Verified floor |
+| 1.8.0 | Verified |
+| 1.11.0 | Verified, development default |
+
+Newer Pi features are feature-detected, so an older release keeps the previous behaviour instead of failing. Other releases are untested. The native round trip runs on Linux and macOS without a terminal; TUI interaction and Windows-specific behaviour are not covered by it.
+
 Clone the repository, then:
 
     npm install

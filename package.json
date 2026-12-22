@@ -50,6 +50,7 @@
     "test": "npm run test:extension && npm run test:server",
     "test:extension": "node --test --experimental-transform-types --no-warnings test/*.test.ts ui/automation.test.ts",
     "test:server": "cargo test --manifest-path server/Cargo.toml",
+    "test:pi-matrix": "node tools/test-pi-matrix.mjs",
     "test:smoke": "npm run ui:build && cargo build --manifest-path server/Cargo.toml --locked && node tools/smoke-automations.mjs",
     "test:previews": "npm run ui:build && cargo build --manifest-path server/Cargo.toml --locked && node tools/smoke-previews.mjs"
   },
@@ -70,7 +71,7 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "@sveltejs/adapter-static": "^4.0.0",
     "@sveltejs/kit": "^3.0.1",
     "@sveltejs/vite-plugin-svelte": "^7.0.0",
