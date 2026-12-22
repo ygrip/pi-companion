@@ -8,6 +8,7 @@ import { PopupRelay } from "./popup.js";
 import { BackgroundWorkTracker } from "./background-work.js";
 import { gitChangesError, readGitChanges } from "./git-changes.js";
 import { nativeCommands, splitSlash } from "./remote-commands.ts";
+import type { CompactionDetails, CompactionOutcome, CompactionUpdate } from "./compaction.ts";
 import { runAsSubmission, SubmissionTracker, type InputObservation } from "./submissions.ts";
 import { sessionChangedPaths } from "./session-changes.js";
 import { normalizeTasks, sessionTasks } from "./session-tasks.js";
@@ -226,6 +227,27 @@ export class CompanionBridge implements AskChannel {
 
   observeSettled(aborted: boolean) {
     this.submissions.observeSettled(aborted, this.ctx?.hasPendingMessages?.() ?? false);
+  }
+
+  /** Safe to call again for the same compaction: only the first call is announced. */
+  compactionStarted(details: CompactionDetails) {
+    const announced = this.compacting;
+    this.compacting = true;
+    this.snapshot.compacting = true;
+    this.snapshot.compaction = { reason: details.reason, willRetry: details.willRetry };
+    this.send({ type: "session.update", session: { compacting: true, compaction: this.snapshot.compaction } });
+    if (!announced) this.emit("session.compaction", { state: "running", ...this.snapshot.compaction } satisfies CompactionUpdate);
+  }
+
+  compactionFinished(outcome: CompactionOutcome) {
+    if (!this.compacting) return;
+    this.compacting = false;
+    this.snapshot.compacting = false;
+    this.snapshot.compaction = null;
+    this.send({ type: "session.update", session: { compacting: false, compaction: null } });
+    this.emit("session.compaction", outcome);
+    this.invalidateContext();
+    this.refreshMetadata();
   }
 
   invalidateContext() {
@@ -656,19 +678,9 @@ export class CompanionBridge implements AskChannel {
       this.receipt(requestId, "rejected", "Compaction needs an idle Pi session with no queued messages.");
       return;
     }
-    this.compacting = true;
-    this.snapshot.compacting = true;
-    this.send({ type: "session.update", session: { compacting: true } });
-    this.emit("session.compaction", { state: "running" });
-    const finish = (state: "completed" | "failed") => {
-      if (!this.compacting) return;
-      this.compacting = false;
-      this.snapshot.compacting = false;
-      this.send({ type: "session.update", session: { compacting: false } });
-      this.emit("session.compaction", { state });
-      this.invalidateContext();
-      this.refreshMetadata();
-    };
+    this.compactionStarted({ reason: "manual" });
+    // Pi's compaction events arrive first and carry more detail; these cover their absence.
+    const finish = (state: "completed" | "failed") => this.compactionFinished({ state, reason: "manual" });
     try {
       ctx.compact({
         customInstructions: typeof instructions === "string" ? instructions.trim().slice(0, 2000) || undefined : undefined,

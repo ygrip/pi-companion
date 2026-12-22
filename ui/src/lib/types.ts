@@ -88,6 +88,7 @@ export type Session = {
   telemetry?: SessionTelemetry;
   remoteEnabled: boolean;
   compacting?: boolean;
+  compaction?: { reason?: 'manual' | 'threshold' | 'overflow'; willRetry?: boolean } | null;
   commands?: { name: string; description?: string; source: 'native' | 'extension' | 'prompt' | 'skill' }[];
   readOnly?: boolean;
   automationId?: string;

@@ -100,6 +100,8 @@ export type SessionSnapshot = {
   remoteEnabled: boolean;
   commands?: { name: string; description?: string; source: 'native' | 'extension' | 'prompt' | 'skill' }[];
   compacting?: boolean;
+  /** Why the running compaction started, when Pi says. */
+  compaction?: { reason?: 'manual' | 'threshold' | 'overflow'; willRetry?: boolean } | null;
   connectedAt: string;
   /** Questions waiting for an answer. Kept in the snapshot so late-joining browsers see them. */
   asks: AskRequest[];

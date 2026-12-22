@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { formatAnswers, toQuestions } from "./ask.js";
 import { CompanionBridge } from "./bridge.js";
 import { goalEvent, goalToolFailed } from "./goal-activity.ts";
+import { completedCompaction, failedCompaction } from "./compaction.ts";
 import { adminHttpUrl, ensureDaemon } from "./daemon.js";
 import { ProviderQuotaPoller, providerError } from "./provider-status.ts";
 import { automationTool, executeAutomation, type AutomationParams } from "./automation.ts";
@@ -173,6 +174,8 @@ export default function companionExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", (event, ctx) => {
     bridge.setContext(ctx);
     bridge.updateStatus("idle");
+    // A settled agent cannot still be compacting, so never leave the flag stuck.
+    bridge.compactionFinished({ state: "failed" });
     bridge.observeSettled(Boolean(event.aborted));
     bridge.emit("agent.settled", { aborted: event.aborted });
   });
@@ -188,9 +191,19 @@ export default function companionExtension(pi: ExtensionAPI) {
     const failure = providerError(event.message);
     if (failure) bridge.emit('provider.error', failure);
   });
-  pi.on("session_compact", (_event, ctx) => {
+  pi.on("session_before_compact", (event, ctx) => {
+    bridge.setContext(ctx);
+    bridge.compactionStarted(event);
+  });
+  pi.on("session_compact", (event, ctx) => {
+    bridge.setContext(ctx);
+    bridge.compactionFinished(completedCompaction(event));
     bridge.invalidateContext();
     bridge.setContext(ctx);
+  });
+  pi.on("session_compact_failed", (event, ctx) => {
+    bridge.setContext(ctx);
+    bridge.compactionFinished(failedCompaction(event));
   });
   pi.on("session_tree", (_event, ctx) => {
     bridge.invalidateContext();

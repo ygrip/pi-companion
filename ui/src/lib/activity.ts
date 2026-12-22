@@ -46,6 +46,31 @@ export function reduceBridgeMessage(entries: ActivityEntry[], message: any): Act
   }
 }
 
+const COMPACTION_TITLES: Record<string, string> = {
+  running: 'Compacting session…',
+  completed: 'Session compacted · earlier messages are now a summary',
+  failed: 'Session compaction did not finish',
+  aborted: 'Session compaction cancelled'
+};
+const COMPACTION_REASONS: Record<string, string> = {
+  threshold: 'Context was nearly full.',
+  overflow: 'Context overflowed.'
+};
+
+function compactionEntry(payload: any): ActivityEntry | undefined {
+  const state = String(payload.state ?? '');
+  const title = COMPACTION_TITLES[state];
+  if (!title) return undefined;
+  const lines: string[] = [];
+  if (state === 'running' && COMPACTION_REASONS[payload.reason]) lines.push(COMPACTION_REASONS[payload.reason]);
+  if (typeof payload.message === 'string') lines.push(payload.message);
+  if (typeof payload.summary === 'string') lines.push(payload.summary);
+  if (payload.willRetry === true) lines.push('Pi retries the interrupted turn.');
+  let kind: ActivityKind = 'notice';
+  if (state === 'failed') kind = 'error';
+  return entry(kind, title, lines.join('\n'));
+}
+
 function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
   if (message?.type === 'error') return cap([...entries, entry('error', 'Something went wrong', String(message.message ?? ''))]);
   if (message?.type !== 'event') return entries;
@@ -93,10 +118,9 @@ function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
       return typeof payload.text === 'string' && payload.text.trim()
         ? cap([...entries, entry('notice', 'Pi command', payload.text.slice(0, 2048))]) : entries;
     case 'session.compaction': {
-      const titles = { running: 'Compacting session…', completed: 'Session compacted', failed: 'Session compaction did not finish' } as const;
-      const state: unknown = payload.state;
-      return state === 'running' || state === 'completed' || state === 'failed'
-        ? cap([...entries, entry(state === 'failed' ? 'error' : 'notice', titles[state])]) : entries;
+      const compaction = compactionEntry(payload);
+      if (!compaction) return entries;
+      return cap([...entries, compaction]);
     }
     case 'goal.status':
       return typeof payload.text === 'string' && payload.text.trim()
