@@ -18,7 +18,7 @@
 </div>
 
 <style>
-  .scroll { position: absolute; z-index: 2; inset: auto 0 calc(100% + 4px); max-height: min(35cqh, 320px); border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+  .scroll { position: absolute; z-index: 2; inset: auto 0 calc(100% + 4px); max-height: min(35cqh, 320px); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--clay-raised); }
   button { width: 100%; padding: 8px 12px; color: var(--text); background: transparent; border: 0; text-align: left; overflow-wrap: anywhere; }
   small { display: block; color: var(--text-2); margin-top: 4px; }
   [aria-selected=true], button:hover { background: var(--accent-soft); }

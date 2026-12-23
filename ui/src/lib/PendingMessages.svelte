@@ -31,8 +31,8 @@
 
 <style>
   .pending { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; max-height: 30vh; overflow-y: auto; }
-  li { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border: 1px dashed var(--border-strong); border-radius: 10px; min-width: 0; }
-  li.failed { border-color: var(--danger); }
+  li { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-radius: var(--radius); background: var(--pending-surface, var(--surface-2)); min-width: 0; }
+  li.failed { background: var(--danger-soft); }
   .copy { flex: 1; min-width: 0; }
   p { margin: 0; overflow-wrap: anywhere; }
   .status { font-size: 12px; color: var(--text-2); }

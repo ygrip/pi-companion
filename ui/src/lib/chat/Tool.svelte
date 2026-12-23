@@ -23,13 +23,15 @@
   {:else}<p>No file content was captured for this operation.</p>{/each}
 {/snippet}
 
-<div class="label"><strong title={tool.command}>{tool.title}</strong>
-  {#if entry.durationMs !== undefined}<span>{durationLabel(entry.durationMs)}</span>{/if}
+<div class="label">
+  <span class="mark {entry.status}" aria-hidden="true"></span>
+  <strong title={tool.command || tool.title}>{tool.title}</strong>
   {#if entry.status === 'running'}<b class="running">Running</b>
-  {:else if entry.status === 'ok'}<span>OK</span>
+  {:else if entry.status === 'ok'}<span class="sr-only">OK</span>
   {:else if entry.status === 'error'}<b>Failed</b>{/if}
+  {#if entry.durationMs !== undefined}<span class="duration">{durationLabel(entry.durationMs)}</span>{/if}
 </div>
-{#if tool.snippet}<code>{tool.snippet}</code> {tool.range}{/if}
+{#if tool.snippet}<div class="snippet"><code>{tool.snippet}</code> {tool.range}</div>{/if}
 {#each tool.questions as question}<p>{question}</p>{/each}
 {#if entry.progress}<pre>{entry.progress}</pre>{/if}
 {#if row.children.length}
@@ -39,8 +41,10 @@
   </details>
 {/if}
 {#if isFileChange(entry)}
-  {#if tool.replacements.length}<details><summary>Preview change{#if tool.replacements.length > 1} · {tool.replacements.length} edits{/if}</summary>{@render content()}</details>{/if}
-  <button class="btn btn-ghost" aria-haspopup="dialog" aria-label="Open details for {tool.snippet}" onclick={() => oninspect(fileChangeDetail(entry))}><Icon name="maximize" size={14} />Details</button>
+  <div class="file-actions">
+    {#if tool.replacements.length}<details><summary>Preview change{#if tool.replacements.length > 1} · {tool.replacements.length} edits{/if}</summary>{@render content()}</details>{/if}
+    <button class="btn btn-ghost" aria-haspopup="dialog" aria-label="Open details for {tool.snippet}" onclick={() => oninspect(fileChangeDetail(entry))}><Icon name="maximize" size={14} />Details</button>
+  </div>
 {/if}
 {#if tool.result && (!isFileChange(entry) || entry.status === 'error')}
   <details open={entry.status === 'error'}>
@@ -51,16 +55,30 @@
 {/if}
 
 <style>
-  .label { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: .83rem; }
-  strong { color: var(--text); }
+  .label { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; white-space: nowrap; font-size: .83rem; }
+  strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
   b, .error { color: var(--danger); }
+  .duration { flex: none; font-size: .72rem; color: var(--text-3); }
+  .mark { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--text-3); }
+  .mark.ok { background: var(--ok); }
+  .mark.error { background: var(--danger); }
+  .mark.running { background: var(--accent); animation: breathe 1.4s ease-in-out infinite alternate; }
+  @keyframes breathe { to { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .mark.running { animation: none; } }
   .running, summary:hover { color: var(--accent-text); }
+  .snippet { max-height: 6em; overflow: auto; }
   summary { cursor: pointer; padding-block: 10px; min-height: 44px; }
+  /* One line: the preview spans the row, so it opens at full width, and Details sits at its end. */
+  .file-actions { display: grid; grid-template-columns: minmax(0,1fr) auto; margin-block: -6px; font-size: .8rem; }
+  .file-actions details { grid-area: 1 / 1 / auto / -1; min-width: 0; }
+  .file-actions summary { padding-block: 12px; }
+  .file-actions button { grid-area: 1 / 2; align-self: start; padding-inline: 8px; font-size: .8rem; font-weight: 500; }
+  .file-actions button:only-child { grid-column: 1; justify-self: start; padding-inline: 0; }
   code, pre { white-space: pre-wrap; font-size: .82rem; overflow-wrap: anywhere; }
-  pre { background: var(--code-bg); padding: 10px; border-radius: 10px; overflow: auto; max-height: 45dvh; }
+  pre { background: var(--code-bg); padding: 10px; border-radius: var(--radius); overflow: auto; max-height: 45dvh; }
   .patch { white-space: pre; }
   .patch span { display: block; width: max-content; min-width: 100%; }
   .patch :global(.add) { background: var(--diff-add); }
   .patch :global(.del) { background: var(--diff-del); }
-  ol { list-style: none; margin: 0; padding-left: 3%; border-left: 2px solid var(--border-strong); }
+  ol { list-style: none; margin: 0; padding-left: 3%; border-left: 2px solid var(--border); }
 </style>

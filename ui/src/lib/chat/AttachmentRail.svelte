@@ -22,9 +22,9 @@
 
 <style>
   ul { display: flex; gap: 8px; margin: 0; padding: 2px; list-style: none; align-items: flex-start; }
-  li { flex: 0 0 min(250px, 95%); display: grid; grid-template-columns: 36px minmax(0,1fr) auto; align-items: center; gap: 6px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; font-size: .78rem; color: var(--text-2); }
+  li { flex: 0 0 min(250px, 95%); display: grid; grid-template-columns: 36px minmax(0,1fr) auto; align-items: center; gap: 6px; padding: 4px; background: var(--surface-2); border-radius: var(--radius); font-size: .78rem; color: var(--text-2); }
   img { width: 36px; height: 36px; object-fit: cover; border-radius: 8px; }
   strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
-  .invalid { border-color: var(--danger); color: var(--danger); }
+  .invalid { background: var(--danger-soft); color: var(--danger); }
   p { margin: 0; overflow-wrap: anywhere; }
 </style>

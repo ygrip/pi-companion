@@ -78,6 +78,9 @@ export class Inspector {
       resize();
     });
     observer.observe(node);
+    // A banner or status above can disappear and move the node without resizing it, because
+    // max-height still caps it. The parent does resize then, so the cap is measured again.
+    if (node.parentElement) observer.observe(node.parentElement);
     viewport?.addEventListener('resize', resize);
     viewport?.addEventListener('scroll', resize);
     resize();

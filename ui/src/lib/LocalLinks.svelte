@@ -7,20 +7,19 @@
 
 {#if links.length}
   <nav class="local-links" aria-label="Local servers mentioned in this session">
-    <span class="local-links-title">Local</span>
+    <span class="local-links-title">Local servers</span>
     <ul>
       {#each links as link (link.url)}
-        <li><button type="button" class="btn btn-ghost btn-sm" title={link.url} aria-haspopup="dialog" onclick={() => onopen(link.url)}><Icon name="maximize" size={14} /><span>{link.label}</span></button></li>
+        <li><button type="button" class="btn btn-ghost" title={link.url} aria-haspopup="dialog" onclick={() => onopen(link.url)}><Icon name="maximize" size={16} /><span>{link.label}</span></button></li>
       {/each}
     </ul>
   </nav>
 {/if}
 
 <style>
-  .local-links { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); min-width: 0; }
-  .local-links-title { flex: none; font-size: 12px; color: var(--text-3); }
-  ul { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; overflow-x: auto; min-width: 0; }
-  li { flex: none; }
-  button { max-width: 70vw; }
-  button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .local-links { display: grid; gap: 2px; min-width: 0; margin-block: 8px; }
+  .local-links-title { padding: 0 8px; font-size: .75rem; color: var(--text-3); }
+  ul { margin: 0; padding: 0; list-style: none; }
+  button { width: 100%; justify-content: flex-start; }
+  button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

@@ -31,8 +31,6 @@
   --code-bg: #0f0f12;
   --diff-add: rgb(79 197 140 / 0.12);
   --diff-del: rgb(240 117 107 / 0.12);
-  --shadow-sm: 0 1px 0 rgb(255 255 255 / 0.03) inset;
-  --shadow: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 18px 40px -18px rgb(0 0 0 / 0.6);
   --overlay: rgb(0 0 0 / 0.55);
   --dot-color: #f5b027;
   --grid-line: color-mix(in srgb, var(--accent) 11%, transparent);
@@ -66,8 +64,6 @@
   --code-bg: #fbfaf7;
   --diff-add: rgb(23 130 79 / 0.1);
   --diff-del: rgb(194 55 45 / 0.08);
-  --shadow-sm: 0 1px 2px rgb(26 24 21 / 0.05);
-  --shadow: 0 1px 2px rgb(26 24 21 / 0.05), 0 14px 32px -16px rgb(26 24 21 / 0.18);
   --overlay: rgb(26 24 21 / 0.35);
   --dot-color: #d98e00;
   --grid-line: color-mix(in srgb, var(--accent) 8%, transparent);
@@ -82,9 +78,7 @@
   --radius-sm: 8px;
   --radius: 12px;
   --radius-lg: 18px;
-  --radius-bento: 20px;
   --sidebar: 244px;
-  --tabbar: 64px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   font-family: var(--font);
   font-size: 15px;
@@ -122,9 +116,6 @@ html {
 
 body {
   background: transparent;
-}
-
-body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   transition: background-color 200ms var(--ease), color 200ms var(--ease);
@@ -244,25 +235,27 @@ pre,
   gap: 8px;
   min-height: 36px;
   padding: 0 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   background: var(--surface);
+  box-shadow: var(--clay-soft);
   color: var(--text);
   font-size: 0.9rem;
   font-weight: 550;
   text-decoration: none;
   white-space: nowrap;
   transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease),
-    transform 120ms var(--ease);
+    transform 200ms var(--ease), box-shadow 200ms ease-out;
 }
 
 .btn:hover:not(:disabled) {
   background: var(--surface-2);
-  border-color: var(--text-3);
+  border-color: var(--border-strong);
 }
 
 .btn:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: scale(0.97);
+  box-shadow: var(--clay-pressed);
 }
 
 .btn:disabled {
@@ -273,6 +266,7 @@ pre,
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
+  box-shadow: var(--clay-accent);
   color: var(--accent-ink);
   font-weight: 650;
 }
@@ -285,6 +279,7 @@ pre,
 .btn-ghost {
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
   color: var(--text-2);
 }
 
@@ -331,14 +326,16 @@ pre,
   min-height: 52px;
   padding: 0 18px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-bento);
+  border-radius: var(--radius-lg);
   background: var(--surface-2);
+  box-shadow: var(--clay-soft);
   color: var(--text);
   font-size: 0.9rem;
   font-weight: 600;
   text-align: left;
   text-decoration: none;
-  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), transform 120ms var(--ease);
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), transform 200ms var(--ease),
+    box-shadow 200ms ease-out;
 }
 
 .btn-bento:hover:not(:disabled) {
@@ -347,7 +344,8 @@ pre,
 }
 
 .btn-bento:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
+  box-shadow: var(--clay-pressed);
 }
 
 .btn-bento:disabled {
@@ -358,6 +356,7 @@ pre,
 .btn-bento.primary {
   background: var(--accent);
   border-color: var(--accent);
+  box-shadow: var(--clay-accent);
   color: var(--accent-ink);
 }
 
@@ -373,10 +372,6 @@ pre,
   color: inherit;
 }
 
-.btn-block {
-  width: 100%;
-}
-
 /* ---------- Form controls ---------- */
 
 .input,
@@ -385,8 +380,9 @@ pre,
   min-height: 40px;
   padding: 9px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
   background: var(--bg-sunken);
+  box-shadow: var(--clay-pressed);
   color: var(--text);
   outline: none;
   transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
@@ -419,8 +415,7 @@ pre,
   gap: 6px;
 }
 
-.field label,
-.field .label {
+.field label {
   font-size: 0.85rem;
   font-weight: 600;
 }
@@ -440,8 +435,9 @@ pre,
   padding: 3px;
   gap: 2px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--clay-radius-sm);
   background: var(--bg-sunken);
+  box-shadow: var(--clay-pressed);
 }
 
 .segmented button {
@@ -451,7 +447,7 @@ pre,
   min-height: 30px;
   padding: 0 12px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 11px;
   background: transparent;
   color: var(--text-2);
   font-size: 0.85rem;
@@ -468,21 +464,10 @@ pre,
 .segmented button[aria-selected='true'] {
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--shadow-sm), 0 0 0 1px var(--border);
+  box-shadow: var(--clay-soft);
 }
 
-/* ---------- Surfaces ---------- */
-
-.card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow);
-}
-
-.card-pad {
-  padding: 20px;
-}
+/* ---------- Surfaces (.card and .tile take their clay from the Claymorphism section) ---------- */
 
 .card-head {
   display: flex;
@@ -493,7 +478,7 @@ pre,
   border-bottom: 1px solid var(--border);
 }
 
-/* Bento layout: modular tiles on a responsive grid. Use .span-2 / .span-row for emphasis. */
+/* Bento layout: modular tiles on a responsive grid. */
 .bento {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
@@ -506,30 +491,6 @@ pre,
   gap: 10px;
   min-width: 0;
   padding: 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-bento);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-}
-
-.tile.sunken {
-  background: var(--bg-sunken);
-  box-shadow: none;
-}
-
-.tile.accent {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-
-@media (min-width: 720px) {
-  .bento .span-2 {
-    grid-column: span 2;
-  }
-
-  .bento .span-row {
-    grid-column: 1 / -1;
-  }
 }
 
 /* Chips: compact labels for metadata and selectable options. Badges: counts and status. */
@@ -550,6 +511,7 @@ pre,
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface-2);
+  box-shadow: var(--clay-soft);
   color: var(--text-2);
   font-size: 0.8rem;
   font-weight: 550;
@@ -562,45 +524,11 @@ pre,
   text-overflow: ellipsis;
 }
 
-button.chip {
-  cursor: pointer;
-  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease);
-}
-
-button.chip:hover {
-  color: var(--text);
-  border-color: var(--border-strong);
-}
-
-.chip[aria-pressed='true'],
-.chip[aria-checked='true'],
 .chip.on {
   border-color: var(--accent-line);
   background: var(--accent-soft);
+  box-shadow: var(--clay-pressed);
   color: var(--accent-text);
-}
-
-.chip.mono {
-  font-family: var(--mono);
-  font-size: 0.76rem;
-}
-
-.badge.count {
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  justify-content: center;
-  border: 0;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 0.7rem;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-
-.badge.count.quiet {
-  background: var(--surface-3);
-  color: var(--text-2);
 }
 
 /*
@@ -620,7 +548,7 @@ button.chip:hover {
   border-radius: 24px 24px 0 0;
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 -18px 50px -20px rgb(0 0 0 / 0.5);
+  box-shadow: var(--clay-sheet);
 }
 
 .sheet[open] {
@@ -722,6 +650,24 @@ button.chip:hover {
   border-color: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
+.badge.count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  justify-content: center;
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.7rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge.count.quiet {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
 .dot {
   width: 8px;
   height: 8px;
@@ -799,7 +745,7 @@ button.chip:hover {
   place-items: center;
   width: 48px;
   height: 48px;
-  border-radius: 14px;
+  border-radius: var(--clay-radius-sm);
   background: var(--accent-soft);
   color: var(--accent-text);
 }
@@ -823,10 +769,6 @@ kbd {
 }
 
 @media (max-width: 900px) {
-  :root {
-    font-size: 15px;
-  }
-
   .page {
     padding: 20px 16px 32px;
     gap: 18px;
@@ -877,7 +819,11 @@ kbd {
 :root,
 [data-theme='dark'] {
   --clay-radius: 22px;
+  /* Controls and other small objects. */
+  --clay-radius-sm: 14px;
   --clay-surface: var(--surface);
+  /* Sheets rise from the bottom edge, so their shadow falls upward. */
+  --clay-sheet: 0 -18px 50px -20px rgb(0 0 0 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.06);
   --clay-raised: 0 12px 26px -12px rgb(0 0 0 / 0.65), inset 0 1px 0 rgb(255 255 255 / 0.07),
     inset 0 -4px 8px rgb(0 0 0 / 0.38);
   --clay-soft: 0 5px 12px -6px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.07),
@@ -888,6 +834,7 @@ kbd {
 }
 
 [data-theme='light'] {
+  --clay-sheet: 0 -18px 50px -20px rgb(120 90 40 / 0.35), inset 0 2px 1px rgb(255 255 255 / 0.95);
   --clay-raised: 0 14px 26px -14px rgb(120 90 40 / 0.35), inset 0 2px 1px rgb(255 255 255 / 0.95),
     inset 0 -4px 8px rgb(150 120 70 / 0.14);
   --clay-soft: 0 6px 12px -7px rgb(120 90 40 / 0.35), inset 0 1px 1px rgb(255 255 255 / 0.95),
@@ -897,7 +844,9 @@ kbd {
     inset 0 -4px 7px rgb(160 95 0 / 0.3);
 }
 
-.clay {
+.clay,
+.card,
+.tile {
   border: 1px solid var(--border);
   border-radius: var(--clay-radius);
   background: var(--clay-surface);
@@ -917,69 +866,3 @@ kbd {
   box-shadow: var(--clay-soft);
 }
 
-.card,
-.tile {
-  border-radius: var(--clay-radius);
-  box-shadow: var(--clay-raised);
-}
-
-.tile.sunken {
-  box-shadow: var(--clay-pressed);
-}
-
-.btn,
-.btn-bento {
-  box-shadow: var(--clay-soft);
-  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease),
-    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 200ms ease-out;
-}
-
-.btn {
-  border-radius: 12px;
-}
-
-.btn-primary,
-.btn-bento.primary {
-  box-shadow: var(--clay-accent);
-}
-
-.btn-ghost {
-  box-shadow: none;
-}
-
-.btn:active:not(:disabled),
-.btn-bento:active:not(:disabled) {
-  transform: scale(0.97);
-  box-shadow: var(--clay-pressed);
-}
-
-.chip {
-  box-shadow: var(--clay-soft);
-}
-
-.chip[aria-pressed='true'],
-.chip[aria-checked='true'],
-.chip.on {
-  box-shadow: var(--clay-pressed);
-}
-
-.segmented {
-  border-radius: 14px;
-  box-shadow: var(--clay-pressed);
-}
-
-.segmented button[aria-pressed='true'],
-.segmented button[aria-checked='true'],
-.segmented button[aria-selected='true'] {
-  box-shadow: var(--clay-soft);
-}
-
-.input,
-.textarea {
-  border-radius: 12px;
-  box-shadow: var(--clay-pressed);
-}
-
-.sheet {
-  box-shadow: 0 -18px 50px -20px rgb(0 0 0 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.06);
-}

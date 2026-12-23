@@ -192,7 +192,7 @@ Credential locations and key files are listed without content, matching the file
 
 ## Local servers and live pages
 
-Loopback URLs that Pi or its tools print (a dev server, a `lavish-axi` review) are listed above the conversation, even when the tool output that printed them is collapsed. Opening one asks first, then serves it through the short-lived bridge. The bridge carries requests, event streams and WebSockets, so live reload and review pages work from a paired device. Pages still run sandboxed with an opaque origin, so ones that depend on cookies, `localStorage` or workers may not work fully.
+Loopback URLs that Pi or its tools print (a dev server, a `lavish-axi` review) are listed in the session options (⋯) menu, even when the tool output that printed them is collapsed. Opening one asks first, then serves it through the short-lived bridge. The bridge carries requests, event streams and WebSockets, so live reload and review pages work from a paired device. Pages still run sandboxed with an opaque origin, so ones that depend on cookies, `localStorage` or workers may not work fully.
 
 ## What the usage numbers cover
 
@@ -437,11 +437,11 @@ Design notes:
 - light and dark themes with a system default, applied before first paint so there is no flash
 - claymorphism: solid surfaces with an outer drop shadow plus inset highlight and shade (no blur or glass); small icons are Lucide line icons on raised clay wells, feature art is 3D clay renders from [3dicons](https://3dicons.co) (CC0)
 - warm amber on graphite or paper, matching the logo; system fonts only, so nothing loads from the network. highlight.js and Mermaid load only when a reply contains code or a diagram
-- the window never scrolls. The sidebar, page content, activity feed, file list, diff, chips and tabs each scroll inside their own container, and the composer and mobile tab bar stay put
+- the window never scrolls. The sidebar, page content, activity feed, file list, diff, chips and tabs each scroll inside their own container, and the composer stays put
 - the shell gently breathes while the displayed session is working, with a slower [thinking animation](docs/thinking.webp) and a soft progress sweep on the mobile header; it stops when idle or disconnected and respects reduced-motion preferences
 - the activity feed follows new output and stops following when you scroll up ("Jump to latest" brings you back)
 - installable PWA: scoped manifest with explicit 192×192 and 512×512 PNG icons plus a maskable icon, standalone display mode, Apple home-screen metadata, and a service worker that caches only the public shell and static assets; API/session traffic and uploads are never cached
-- mobile: bottom tab bar, safe-area insets, 44px touch targets, 16px inputs (no iOS zoom), Enter inserts a newline on touch keyboards
+- mobile: bottom tab bar (hidden on a session page, so the chat and agent activity get the whole screen), safe-area insets, 44px touch targets, 16px inputs (no iOS zoom), Enter inserts a newline on touch keyboards
 - accessibility: skip link, visible focus rings, labeled controls and table metadata, accessible session menus, live regions for the feed and questions, reduced-motion support
 - the dot field is Raksara's component, loaded when the browser is idle, paused when hidden, and static under reduced motion. It opens on the Pi Companion mark, then morphs through a computer, a phone and a terminal
 - dropping a file anywhere outside the Shared files drop zone is ignored. Without this, the browser tries to open the file itself (Firefox reports this as "may not load or link to file:///")

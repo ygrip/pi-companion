@@ -26,6 +26,8 @@
   const mobileNav = $derived(visibleNav.filter((item) => item.href !== '/settings'));
   const path = $derived(page.url.pathname);
   const bare = $derived(companion.remote && !companion.paired);
+  // On phones an open session owns the screen. Boot screens keep the app chrome so there is a way out.
+  const sessionScreen = $derived(page.route.id === '/sessions/[id]' && companion.booted && !companion.bootError);
   const waiting = $derived(Object.values(companion.asks).reduce((total, list) => total + list.length, 0));
   const workSession = $derived(page.params.id
     ? companion.sessions.find((session) => session.id === page.params.id)
@@ -130,7 +132,7 @@
 {#if bare}
   <main class="bare scroll" id="main"><ConnectionNotice />{@render children()}</main>
 {:else}
-  <div class="shell" class:working={Boolean(workPhase)} data-work-phase={workPhase}>
+  <div class="shell" class:working={Boolean(workPhase)} class:session-screen={sessionScreen} data-work-phase={workPhase}>
     <span class="sr-only" role="status">{workPhase === 'thinking' ? 'Pi is thinking.' : workPhase === 'working' ? 'Pi is working.' : ''}</span>
     <aside class="sidebar scroll" aria-label="Primary">
       <a class="brand" href="/">
@@ -204,8 +206,14 @@
         </div>
       {/if}
       <ConnectionNotice />
+      {#if sessionScreen && companion.connection !== 'online'}
+        <button class="status session-connection" aria-haspopup="dialog" aria-label="Connection: {connectionLabel}. Open connection details" onclick={() => (aboutOpen = true)}>
+          <span class="dot {companion.connection}" aria-hidden="true"></span>
+          <span>{connectionLabel}</span>
+        </button>
+      {/if}
       {#if showNotificationPrompt}
-        <div class="banner" role="region" aria-label="Notifications">
+        <div class="banner notification-prompt" role="region" aria-label="Notifications">
           <Icon name="bell" />
           <span>Turn on notifications to hear when Pi asks a question or finishes a task.</span>
           <button class="btn btn-sm btn-primary" onclick={enableNotifications}>Turn on</button>
@@ -290,9 +298,12 @@
     display: flex;
     flex-direction: column;
     gap: 24px;
+    margin: 10px 0 10px 10px;
     padding: 20px 14px 16px;
-    border-right: 1px solid var(--border);
-    background: var(--bg-sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--clay-radius);
+    background: var(--clay-surface);
+    box-shadow: var(--clay-raised);
   }
 
   .brand {
@@ -325,30 +336,37 @@
 
   .nav {
     display: grid;
-    gap: 2px;
+    gap: 6px;
   }
 
   .nav a {
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 38px;
+    min-height: 44px;
     padding: 0 10px;
-    border-radius: 9px;
+    border-radius: var(--clay-radius);
+    background: var(--surface-2);
+    box-shadow: var(--clay-soft);
     color: var(--text-2);
     font-weight: 550;
     text-decoration: none;
-    transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    transition: background-color 200ms ease-out, color 200ms ease-out, box-shadow 200ms ease-out, transform 200ms ease-out;
   }
 
   .nav a:hover {
-    background: var(--surface-2);
+    background: var(--clay-surface);
     color: var(--text);
   }
 
   .nav a.active {
-    background: var(--accent-soft);
+    background: var(--clay-surface);
     color: var(--accent-text);
+    box-shadow: var(--clay-pressed);
+  }
+
+  .nav a:active {
+    transform: scale(0.97);
   }
 
   .count {
@@ -404,6 +422,26 @@
     font-size: 0.75rem;
   }
 
+  .status-trigger {
+    width: 100%;
+    min-height: 42px;
+    border: 1px solid var(--border);
+    border-radius: var(--clay-radius);
+    background: var(--clay-surface);
+    box-shadow: var(--clay-soft);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .status-trigger:hover {
+    color: var(--text);
+  }
+
+  .status-trigger:active {
+    transform: scale(0.97);
+    box-shadow: var(--clay-pressed);
+  }
+
   .theme-switch {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -427,7 +465,8 @@
   }
 
   .topbar,
-  .tabbar {
+  .tabbar,
+  .session-connection {
     display: none;
   }
 
@@ -471,13 +510,14 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius);
     background: var(--surface);
-    box-shadow: var(--shadow);
+    box-shadow: var(--clay-raised);
     font-size: 0.9rem;
     animation: toast-in 220ms var(--ease);
   }
 
   .toast span {
     flex: 1;
+    color: var(--text);
   }
 
   .toast.success {
@@ -486,10 +526,6 @@
 
   .toast.error {
     color: var(--danger);
-  }
-
-  .toast span {
-    color: var(--text);
   }
 
   @keyframes toast-in {
@@ -509,38 +545,64 @@
     }
 
     .topbar {
+      flex: none;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      margin: 6px 8px 4px;
       padding: calc(4px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 4px
         max(8px, env(safe-area-inset-left));
-      border-bottom: 1px solid var(--border);
-      background: var(--bg-sunken);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--clay-surface);
+      box-shadow: var(--clay-raised);
     }
 
     .topbar .brand {
+      min-height: 44px;
       padding: 0;
+    }
+
+    .topbar .brand strong {
+      font-size: 0.9rem;
     }
 
     .topbar-actions {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 8px;
     }
 
-    .status.compact {
+    .topbar-actions > .btn-icon {
+      border: 1px solid var(--border);
+      border-radius: var(--clay-radius-sm);
+      background: var(--surface-2);
+      box-shadow: var(--clay-soft);
+    }
+
+    .status-trigger.compact {
+      width: auto;
+      min-height: 44px;
+      padding: 0 10px;
       font-size: 0.78rem;
+      border-radius: var(--clay-radius-sm);
+      background: var(--surface-2);
+      box-shadow: var(--clay-soft);
     }
 
     .tabbar {
+      flex: none;
       display: grid;
       grid-auto-flow: column;
       grid-auto-columns: 1fr;
-      padding: 2px max(8px, env(safe-area-inset-right)) calc(2px + env(safe-area-inset-bottom))
-        max(8px, env(safe-area-inset-left));
-      border-top: 1px solid var(--border);
-      background: var(--bg-sunken);
+      gap: 6px;
+      margin: 4px 8px calc(6px + env(safe-area-inset-bottom));
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--clay-surface);
+      box-shadow: var(--clay-raised);
     }
 
     .tabbar a {
@@ -550,9 +612,10 @@
       gap: 4px;
       min-width: 0;
       min-height: 44px;
-      margin: 0;
       padding: 2px 4px;
-      border-radius: 12px;
+      border-radius: var(--clay-radius-sm);
+      background: var(--surface-2);
+      box-shadow: var(--clay-soft);
       color: var(--text-3);
       font-size: 0.68rem;
       font-weight: 600;
@@ -561,9 +624,13 @@
     }
 
     .tabbar a.active {
-      border-radius: 999px;
       color: var(--accent-text);
-      background: var(--clay-surface);
+      background: var(--accent-soft);
+      box-shadow: var(--clay-pressed);
+    }
+
+    .tabbar a:active {
+      transform: scale(0.97);
       box-shadow: var(--clay-pressed);
     }
 
@@ -573,11 +640,6 @@
       place-items: center;
       width: 22px;
       height: 24px;
-      border-radius: 999px;
-    }
-
-    .tabbar a.active .tab-icon {
-      background: var(--accent-soft);
     }
 
     .pip {
@@ -597,6 +659,31 @@
       right: 16px;
       width: auto;
     }
+
+    .shell.session-screen .topbar,
+    .shell.session-screen .tabbar,
+    .shell.session-screen .notification-prompt {
+      display: none;
+    }
+
+    .shell.session-screen .main-col {
+      padding-top: env(safe-area-inset-top);
+      background: var(--bg);
+    }
+
+    .session-connection {
+      flex: none;
+      display: flex;
+      align-self: center;
+      min-height: 44px;
+      margin-top: 6px;
+      padding: 0 16px;
+      border: 1px solid var(--accent-line);
+      border-radius: 999px;
+      background: var(--accent-soft);
+      box-shadow: var(--clay-soft);
+      cursor: pointer;
+    }
   }
 
   @media (max-width: 380px) {
@@ -604,66 +691,6 @@
     .topbar .brand { min-width: 0; }
     .topbar .brand strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
-  .sidebar {
-    margin: 10px 0 10px 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--clay-radius);
-    background: var(--clay-surface);
-    box-shadow: var(--clay-raised);
-  }
-  .nav { gap: 6px; }
-  .nav a {
-    min-height: 44px;
-    border-radius: var(--clay-radius);
-    background: var(--surface-2);
-    box-shadow: var(--clay-soft);
-    transition: background-color 200ms ease-out, color 200ms ease-out, box-shadow 200ms ease-out, transform 200ms ease-out;
-  }
-  .nav a:hover { background: var(--clay-surface); color: var(--text); box-shadow: var(--clay-soft); }
-  .nav a.active { background: var(--clay-surface); color: var(--accent-text); box-shadow: var(--clay-pressed); }
-  .nav a:active { transform: scale(0.97); }
-  .status-trigger {
-    width: 100%;
-    min-height: 42px;
-    border: 1px solid var(--border);
-    border-radius: var(--clay-radius);
-    background: var(--clay-surface);
-    box-shadow: var(--clay-soft);
-    text-align: left;
-    cursor: pointer;
-  }
-  .status-trigger:hover { color: var(--text); }
-  .status-trigger:active { transform: scale(0.97); box-shadow: var(--clay-pressed); }
-  .topbar, .tabbar { background: var(--clay-surface); box-shadow: var(--clay-raised); }
-  @media (max-width: 900px) {
-    .topbar {
-      flex: none;
-      margin: 6px 8px 4px;
-      padding: calc(4px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      box-shadow: var(--clay-raised);
-    }
-    .topbar .brand { min-height: 44px; }
-    .topbar .brand strong { font-size: 0.9rem; }
-    .topbar-actions { gap: 8px; }
-    .topbar-actions > .btn-icon { border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); box-shadow: var(--clay-soft); }
-    .tabbar {
-      flex: none;
-      margin: 4px 8px calc(6px + env(safe-area-inset-bottom));
-      padding: 4px;
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      box-shadow: var(--clay-raised);
-      gap: 6px;
-    }
-    .tabbar a { border-radius: 16px; background: var(--surface-2); box-shadow: var(--clay-soft); }
-    .tabbar a.active { border-radius: 16px; color: var(--accent-text); background: var(--accent-soft); box-shadow: var(--clay-pressed); }
-    .tabbar a:active { transform: scale(0.97); box-shadow: var(--clay-pressed); }
-    .tab-icon, .tabbar a.active .tab-icon { background: transparent; }
-    .status-trigger.compact { width: auto; min-height: 44px; padding: 0 10px; border-radius: 16px; background: var(--surface-2); box-shadow: var(--clay-soft); }
-  }
-  :global(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
   .shell.working .brand img { animation: clay-breathe 2.2s ease-in-out infinite; }
   .shell.working .topbar { position: relative; }
   .shell.working .topbar::after {

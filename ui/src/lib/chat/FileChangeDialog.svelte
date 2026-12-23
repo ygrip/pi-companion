@@ -28,12 +28,12 @@
 </dialog>
 
 <style>
-  dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 18px; margin: auto; padding: 16px; max-height: 92dvh; width: min(92vw,800px); }
+  dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--clay-radius); box-shadow: var(--clay-raised); margin: auto; padding: 16px; max-height: 92dvh; width: min(92vw,800px); }
   dialog::backdrop { background: var(--overlay); }
   form { float: right; }
   h2 { font-size: 1.1rem; }
   code, pre { white-space: pre-wrap; font-size: .82rem; overflow-wrap: anywhere; }
-  pre { background: var(--code-bg); padding: 10px; border-radius: 10px; overflow: auto; max-height: 45dvh; }
+  pre { background: var(--code-bg); padding: 10px; border-radius: var(--radius); overflow: auto; max-height: 45dvh; }
   .patch { white-space: pre; }
   .patch span { display: block; width: max-content; min-width: 100%; }
   .patch :global(.add) { background: var(--diff-add); }

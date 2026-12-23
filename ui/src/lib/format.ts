@@ -38,6 +38,12 @@ export function shortDate(value: number | string) {
   return toDate(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+/** Display only: drops a provider path and the "claude-" prefix where space is tight. */
+export function shortModelName(model: string) {
+  const withoutProvider = model.replace(/^.*\//, '');
+  return withoutProvider.replace(/^(?:[\w-]+\.)*claude-/i, '');
+}
+
 export const statusLabel: Record<SessionStatus, string> = {
   active: 'Working',
   idle: 'Waiting',

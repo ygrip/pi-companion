@@ -63,7 +63,7 @@
 </dialog>
 
 <style>
-  dialog { width: min(560px,94vw); max-height: 92dvh; padding: 16px; margin: auto; border-radius: 20px; box-shadow: var(--clay-raised); background: var(--surface); color: var(--text); border: 1px solid var(--border); overflow-wrap: anywhere; }
+  dialog { width: min(560px,94vw); max-height: 92dvh; padding: 16px; margin: auto; border-radius: var(--clay-radius); box-shadow: var(--clay-raised); background: var(--surface); color: var(--text); border: 1px solid var(--border); overflow-wrap: anywhere; }
   dialog::backdrop { background: var(--overlay); }
   header { display: flex; justify-content: space-between; align-items: center; }
   h2 { font-size: 1.1rem; margin: 0; }

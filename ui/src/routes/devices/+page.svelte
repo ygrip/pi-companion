@@ -394,7 +394,7 @@
     border-radius: var(--radius-lg);
     background: var(--surface);
     color: var(--text);
-    box-shadow: var(--shadow);
+    box-shadow: var(--clay-raised);
   }
 
   .dialog::backdrop {

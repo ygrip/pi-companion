@@ -35,12 +35,10 @@
         aria-controls={chat.suggestions} aria-activedescendant={chat.option}
         title="Enter sends on desktop; Shift+Enter adds a line. On touch keyboards, Enter adds a line."
         placeholder={chat.action.placeholder}></textarea>
-      <button class="btn btn-primary send" title={chat.action.label} aria-label={chat.action.label} disabled={chat.disabled}>
-        <Icon name="send" size={18} />
-        <span>{#if chat.submitting}Sending…{:else if chat.mode === 'plan'}Plan{:else if chat.active && chat.steer}Steer{:else if chat.active}Queue{:else}Send{/if}</span>
-      </button>
     </div>
     <div class="bar">
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="Attach files" title="Attach files" disabled={chat.reconnecting || chat.uploads.busy || chat.uploads.blocked} onclick={() => chat.uploads.picker?.click()}><Icon name="attach" size={20} /></button>
+      <button type="button" class="btn btn-ghost btn-icon slash" title="Browse Pi commands" aria-label="Browse Pi slash commands" disabled={!chat.canBrowse} onclick={() => chat.browse()}>/</button>
       <div class="segmented" role="group" aria-label="Message mode">
         <button type="button" aria-pressed={chat.mode === 'auto'} title="Send a normal prompt; does not change Pi permissions" onclick={() => chat.mode = 'auto'}>Auto</button>
         <button type="button" aria-pressed={chat.mode === 'plan'} title="Run /plan; leave the message empty to use the current conversation" onclick={() => chat.mode = 'plan'}>Plan</button>
@@ -50,57 +48,68 @@
           {#if chat.steer}Steer{:else}Queue{/if}<Icon name="chevron" size={12} />
         </button>
       {/if}
-      <div class="tools">
+      <span class="command">
         {#if chat.chosen && !chat.matches.length}<code title={chat.chosen.description}>/{chat.chosen.name}</code>{/if}
-        <button type="button" class="btn btn-ghost btn-icon" title="Browse Pi commands" aria-label="Browse Pi slash commands" disabled={!chat.canBrowse} onclick={() => chat.browse()}>/</button>
-        <button type="button" class="btn btn-ghost btn-icon" aria-label="Attach files" title="Attach files" disabled={chat.reconnecting || chat.uploads.busy || chat.uploads.blocked} onclick={() => chat.uploads.picker?.click()}><Icon name="attach" size={20} /></button>
-      </div>
+      </span>
+      <button class="btn btn-primary btn-icon send" title={chat.action.label} aria-label={chat.action.label} aria-busy={chat.submitting} disabled={chat.disabled}>
+        <Icon name="send" size={18} />
+      </button>
     </div>
+    {#if chat.submitting}<span class="sr-only" role="status">Sending…</span>{/if}
   </form>
 {/if}
 
 <style>
-  form { flex: none; width: min(calc(100% - 16px), 50rem); margin: 4px auto 8px; padding: 6px; border: 1px solid var(--border-strong); border-radius: 18px; background: var(--surface-2); box-shadow: var(--clay-soft); }
+  form { flex: none; width: min(calc(100% - 16px), 50rem); margin: 4px auto 10px; padding: 6px 8px 8px; border: 1px solid var(--border); border-radius: var(--clay-radius); background: var(--clay-surface); box-shadow: var(--clay-raised); }
   form:focus-within { border-color: var(--accent-text); }
+  /* The surface carries the text field's focus ring, so there is no second ring inside it. */
+  .composer:has(textarea:focus) { box-shadow: 0 0 0 2px var(--accent-text), var(--clay-raised); }
+  .composer textarea:focus-visible { outline-color: transparent; }
   p { margin: 0; padding: 4px 8px; font-size: .82rem; color: var(--text-2); overflow-wrap: anywhere; }
   .ended { text-align: center; padding: 12px; }
-  .ended-pending { flex: none; width: min(calc(100% - 16px), 50rem); margin: 4px auto 0; max-height: min(24cqh, 178px); }
+  .ended-pending { --pending-surface: var(--surface); flex: none; width: min(calc(100% - 16px), 50rem); margin: 4px auto 0; max-height: min(24cqh, 178px); }
   .ended-pending :global(.pending) { max-height: none; margin: 0; }
   .extras { max-height: min(24cqh, 178px); }
   .extras :global(.pending) { max-height: none; }
-  .editor, .bar, .tools, .delivery { display: flex; align-items: center; gap: 4px; min-width: 0; }
-  .editor { position: relative; align-items: flex-end; }
-  textarea { flex: 1; min-width: 0; resize: none; min-height: 44px; max-height: clamp(44px,21cqh,180px); border: 0; border-radius: 12px; background: transparent; color: var(--text); padding: 10px; font: 1rem/1.45 var(--font); }
+  .editor, .bar, .delivery { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .editor { position: relative; }
+  textarea { flex: 1; min-width: 0; resize: none; min-height: 44px; max-height: clamp(44px,21cqh,180px); border: 0; background: transparent; color: var(--text); padding: 10px; font: 16px/1.45 var(--font); }
   textarea::placeholder { color: var(--text-2); }
-  .bar { margin-top: 4px; }
-  .tools { margin-left: auto; min-width: 92px; justify-content: flex-end; }
-  .tools .btn { flex: none; width: 44px; font-size: 1.2rem; }
-  code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--accent-text); font-size: .78rem; }
-  .delivery, .segmented button { font-size: .82rem; padding: 0 8px; }
-  .delivery { background: var(--surface); border-radius: 12px; border: 1px solid var(--border); color: var(--text); justify-content: center; }
-  .delivery[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-line); }
+  .bar > .btn { flex: none; }
+  .slash { font-size: 1.2rem; }
+  .segmented { flex: none; padding: 0; border: 0; background: transparent; box-shadow: none; }
+  .delivery, .segmented button { justify-content: center; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; color: var(--text-2); font-size: .82rem; }
+  .segmented button[aria-pressed=true] { background: var(--surface-3); color: var(--text); font-weight: 700; box-shadow: var(--clay-pressed); }
+  .delivery[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); box-shadow: var(--clay-pressed); }
+  .command { flex: 1; min-width: 0; }
+  code { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--accent-text); font-size: .78rem; }
+  .send { border-radius: 50%; }
   @container (width < 410px) {
-    form { width: calc(100% - 8px); margin: 2px auto 4px; padding: 4px; }
-    .ended-pending { width: calc(100% - 8px); }
-    .send { padding: 0; width: 44px; }
-    .send span, code { display: none; }
-    .segmented { padding: 2px; gap: 0; }
+    form { width: calc(100% - 20px); margin: 4px auto 10px; padding: 4px 6px 6px; }
+    .ended-pending { width: calc(100% - 20px); }
+    code { display: none; }
+    .segmented { gap: 0; }
     .delivery, .segmented button { padding: 0 4px; }
-    .tools, .bar { gap: 1px; }
-    .tools { min-width: 89px; }
+    .bar { gap: 1px; }
   }
-  @container (width < 275px) { .bar { overflow-x: auto; } }
+  @container (width < 340px) {
+    form { width: calc(100% - 8px); padding-inline: 4px; }
+    .ended-pending { width: calc(100% - 8px); }
+  }
+  @container (width < 275px) {
+    .bar { overflow-x: auto; }
+    .send { position: sticky; right: 0; }
+  }
   @container (height < 300px) {
-    form { margin-block: 0; padding: 2px; }
-    .bar { margin-top: 0; }
+    form { margin-block: 2px; padding: 2px; }
     .extras, .ended-pending { max-height: 44px; }
     textarea { max-height: 44px; }
   }
   @container (height < 190px) {
     form { display: flex; flex-direction: column; max-height: 100cqh; overflow: auto; }
-    .editor { flex: none; position: sticky; top: 0; background: var(--surface-2); z-index: 1; }
-    .extras { order: 1; flex: none; }
-    .bar { order: 2; flex: none; }
+    .editor { flex: none; position: sticky; top: 0; background: var(--clay-surface); z-index: 1; }
+    .bar { order: 1; flex: none; }
+    .extras { order: 2; flex: none; }
     .editor :global(#slash-suggestions) { inset: 100% 0 auto; }
   }
 </style>

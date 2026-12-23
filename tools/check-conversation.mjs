@@ -52,6 +52,7 @@ async function panels(page, split) {
   await page.locator('summary[aria-label="Session options"]').click();
   await page.getByRole('button', { name: /Tasks/ }).click();
   await page.getByRole('dialog', { name: 'Tracked tasks' }).press('Escape');
+  await page.locator('summary[aria-label="Session options"]').click();
   await page.getByTitle('Change model and thinking effort').click();
   await page.getByRole('dialog', { name: 'Change model' }).press('Escape');
   assert.equal(await prompt.inputValue(), draft);

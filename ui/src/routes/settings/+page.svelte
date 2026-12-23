@@ -465,9 +465,9 @@
     gap: 12px;
     padding: 10px 10px 10px 16px;
     border: 1px solid var(--accent-line);
-    border-radius: var(--radius-bento);
+    border-radius: var(--radius-lg);
     background: var(--surface);
-    box-shadow: var(--shadow);
+    box-shadow: var(--clay-raised);
     animation: savebar-in 200ms var(--ease);
   }
 

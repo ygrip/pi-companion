@@ -275,7 +275,7 @@
     min-height: 52px;
     padding: 12px 14px;
     border: 1px solid var(--border);
-    border-radius: 16px;
+    border-radius: var(--clay-radius-sm);
     background: var(--surface-2);
     cursor: pointer;
     transition: border-color 150ms var(--ease), background-color 150ms var(--ease);

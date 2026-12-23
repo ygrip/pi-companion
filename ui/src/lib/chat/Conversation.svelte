@@ -104,17 +104,27 @@
   .workspace :global(button), .workspace :global(summary), .workspace :global(.btn) { min-height: 44px; min-width: 44px; }
   .workspace :global(:focus-visible) { outline-color: var(--accent-text); outline-offset: -2px; }
   .heading { grid-column: 1/-1; min-width: 0; }
-  .conversation, aside { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--clay-soft); background: var(--surface); overflow: hidden; }
-  .conversation { container-type: size; }
-  .notice { flex: none; padding: 8px 14px; font-size: .86rem; max-height: 20%; background: var(--surface-2); overflow-wrap: anywhere; }
+  /* The canvas and panels stay flat; only the objects on them are clay. */
+  .conversation, aside { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: var(--clay-radius); overflow: hidden; }
+  .conversation { container-type: size; background: var(--bg); }
+  aside { background: var(--surface); }
+  .notice { flex: none; margin: 6px 8px 0; padding: 8px 14px; border-radius: var(--radius); font-size: .86rem; max-height: 20%; background: var(--accent-soft); overflow-wrap: anywhere; }
   .notice a { color: var(--accent-text); }
-  .ask { flex: none; align-self: center; color: var(--accent-text); background: var(--accent-soft); margin-block: 3px; }
+  .ask { flex: none; align-self: center; color: var(--accent-text); border-color: var(--accent-line); background: var(--accent-soft); margin-block: 3px; }
   aside.overlay { position: absolute; inset: 0; z-index: 5; }
   aside header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding: 4px; }
   h2 { font-size: .97rem; margin: 0; }
   .split { grid-template-columns: minmax(0,1fr) 39%; }
   .split.reviewing { grid-template-columns: minmax(0,1fr) 56%; }
   @media (min-width: 901px) { .workspace { padding: 12px 18px 16px; gap: 12px; } }
+  /* Phones and small tablets: the chat is full-bleed, with no card around it. */
+  @media (max-width: 900px) {
+    .workspace { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); gap: 0; background: var(--bg); }
+    .conversation, aside { border-radius: 0; }
+    /* Transparent and unclipped, so the clay shadows of the header and composer stay whole. */
+    .conversation { background: transparent; overflow: visible; }
+    aside.overlay { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  }
   @container (height < 210px) {
     .conversation { overflow-y: auto; }
     .conversation :global(.composer) { flex-shrink: 1; min-height: min(52px,100%); }

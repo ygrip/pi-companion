@@ -1,7 +1,5 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import LocalLinks from '../LocalLinks.svelte';
-  import { localLinks } from '../local-links.ts';
   import { previewLinks } from '../artifact-links.ts';
   import { prettify, renderMarkdown } from '../markdown.ts';
   import { groupActivity, type ActivityRow } from '../session-activity.ts';
@@ -15,7 +13,6 @@
 
   let { chat, scroll }: { chat: Workspace; scroll: TranscriptScroll } = $props();
   const groups = $derived(groupActivity(chat.feed));
-  const links = $derived(localLinks(chat.feed));
   const track = (node: HTMLElement) => scroll.track(node);
 </script>
 
@@ -47,7 +44,6 @@
 {/snippet}
 
 <div class="history">
-  <LocalLinks {links} onopen={url => chat.preview = { kind: 'bridge-endpoint', sessionId: chat.id, url }} />
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard scrolling) -->
   <div class="feed scroll" role="region" aria-label="Session activity" tabindex="0" use:track onscroll={scroll.scroll}
     use:previewLinks={{ sessionId: chat.id, files: chat.files, loadFiles: chat.previewFiles, onpreview: (target: PreviewTarget) => chat.preview = target, onerror: (message: string) => toasts.show(message, 'error', 7000) }}>
@@ -62,7 +58,7 @@
         {#each groups as group (group.id)}
           {#if group.routine}
             <li class="routine" data-event={group.id}><details>
-              <summary>Agent activity · {group.rows.length} {#if group.rows.length === 1}event{:else}events{/if}</summary>
+              <summary><span class="mark" aria-hidden="true"></span>Agent activity · {group.rows.length} {#if group.rows.length === 1}event{:else}events{/if}<Icon name="chevron" size={12} /></summary>
               <ol>{#each group.rows as row (row.entry.id)}{@render event(row)}{/each}</ol>
             </details></li>
           {:else}{@render event(group.rows[0])}{/if}
@@ -75,28 +71,38 @@
 </div>
 
 <style>
-  .history { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+  .history { --code-bg: var(--surface); flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   .feed { flex: 1; }
-  .stream { width: min(100%, 50rem); margin: auto; padding: 10px clamp(12px,4cqw,30px) 18px; overflow-wrap: anywhere; line-height: 1.6; }
+  .stream { width: min(100%, 50rem); margin: auto; padding: 8px clamp(14px,4cqw,30px) 16px; overflow-wrap: anywhere; line-height: 1.6; }
   .welcome { display: grid; gap: 6px; text-align: center; justify-items: center; padding: 6cqh 12px; color: var(--text-2); }
   .welcome strong { color: var(--text); }
   ol { padding: 0; margin: 0; list-style: none; }
-  .line { padding: 6px 0; display: flow-root; }
-  .speaker { color: var(--accent-text); font-size: .85rem; font-weight: 700; margin-bottom: 6px; }
-  .speaker span { color: var(--text-2); font-weight: 500; }
-  .line.user { margin: 12px 0 12px clamp(4px,5cqw,44px); padding: 12px 14px; border-left: 4px solid var(--accent); border-radius: 12px; background: var(--surface-2); box-shadow: var(--clay-soft); }
+  .line { padding: 4px 0; display: flow-root; }
+  .line.assistant { padding-block: 10px; }
+  .speaker { color: var(--text-2); font-size: .78rem; font-weight: 700; margin-bottom: 4px; }
+  .assistant .speaker { color: var(--accent-text); }
+  .speaker span { font-weight: 500; }
+  .line.user { width: fit-content; min-width: min(9rem,88%); max-width: 88%; margin: 14px 0 14px auto; padding: 8px 14px 10px; border-radius: var(--radius-lg) var(--radius-lg) 4px var(--radius-lg); background: var(--accent-soft); box-shadow: var(--clay-soft); }
   .user-message, .note { white-space: pre-wrap; }
-  .note, .thought-body, .tool { font-size: .9rem; color: var(--text-2); }
+  .note, .thought-body, .tool { font-size: .86rem; color: var(--text-2); }
   .error, .error .note { color: var(--danger); }
-  time { float: right; font-size: .75rem; color: var(--text-2); font-variant-numeric: tabular-nums; margin-left: 8px; }
-  .thinking time { margin-top: 12px; }
-  .routine { border-block: 1px solid var(--border); margin-block: 6px; }
-  details summary { width: 100%; min-height: 44px; padding: 10px 0; font-size: .87rem; cursor: pointer; color: var(--text-2); }
-  summary:hover, .working, .shimmer, .user-message code { color: var(--accent-text); }
+  time { float: right; font-size: .68rem; color: var(--text-3); font-variant-numeric: tabular-nums; margin-left: 8px; }
+  .thinking time { margin-top: 13px; }
+  details summary { width: 100%; min-height: 44px; padding: 10px 0; font-size: .83rem; cursor: pointer; color: var(--text-2); }
+  /* A flat disclosure row, in line with the tool rows around it. */
+  .routine summary { display: flex; align-items: center; gap: 8px; }
+  .routine summary::-webkit-details-marker { display: none; }
+  .routine details[open] > summary :global(svg) { transform: rotate(90deg); }
+  .routine ol { padding-left: 15px; }
+  .mark { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--text-3); }
+  summary:hover, .shimmer, .user-message code { color: var(--accent-text); }
   .shimmer { animation: shimmer 1.6s ease-in-out infinite alternate; }
   @keyframes shimmer { to { color: var(--text); } }
-  @media (prefers-reduced-motion: reduce) { .shimmer { animation: none; } }
-  .jump { position: absolute; bottom: 6px; inset-inline: 0; margin: auto; width: fit-content; box-shadow: var(--shadow); border-radius: 24px; }
+  .working { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: .8rem; color: var(--text-2); }
+  .working::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: breathe 1.4s ease-in-out infinite alternate; }
+  @keyframes breathe { to { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .shimmer, .working::before { animation: none; } }
+  .jump { position: absolute; bottom: 6px; inset-inline: 0; margin: auto; width: fit-content; box-shadow: var(--clay-raised); border-radius: 999px; }
   .md { max-width: 100%; clear: both; }
   .md :global(> :first-child) { margin-top: 0; }
   .md :global(> :last-child) { margin-bottom: 0; }
@@ -107,8 +113,7 @@
   .md :global(code) { font-size: .9em; background: var(--code-bg); }
   .md :global(:is(a,code.bridge-ref)) { color: var(--accent-text); text-decoration: underline; cursor: pointer; }
   .md :global(:is(pre,table,figure)) { display: block; overflow: auto; max-width: 100%; }
-  .md :global(pre) { background: var(--code-bg); border-radius: 12px; padding: 12px; white-space: pre; }
+  .md :global(pre) { background: var(--code-bg); border-radius: var(--radius); padding: 12px; white-space: pre; }
   .md :global(:is(th,td)) { padding: 6px 10px; border: 1px solid var(--border-strong); min-width: 6em; }
   .md :global(:is(img,svg,video)) { max-width: 100%; height: auto; }
-  @container (height < 280px) { .history :global(.local-links) { max-height: 44px; overflow: auto; } }
 </style>

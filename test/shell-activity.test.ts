@@ -47,7 +47,7 @@ test('session feed separates user messages and hides raw shell scripts behind a 
     .map(name => readFileSync(new URL(`../ui/src/lib/chat/${name}`, import.meta.url), 'utf8')).join('\n');
   assert.match(source, /class="speaker">You/);
   assert.match(source, /class="user-message"/);
-  assert.match(source, /\.line\.user\s*\{[^}]*border-left: 4px/s);
+  assert.match(source, /\.line\.user\s*\{[^}]*margin: 14px 0 14px auto;[^}]*background: var\(--accent-soft\)/s);
   assert.doesNotMatch(source, /<details class="shell-script">/);
   assert.doesNotMatch(source, /class="shell-preview"|shellPreview\(parts.result\)/);
   assert.match(source, /<summary>Full output · \{lines\}/);
