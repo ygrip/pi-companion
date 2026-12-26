@@ -35,10 +35,13 @@ fn image_name(requested: &str, extension: &str) -> String {
 }
 
 /// Store the images of one `tool.images` message and return the feed event naming them, or
-/// `None` when nothing could be kept. Images share the quota of other files copied for a session.
+/// `None` when nothing could be kept or the bridge is off. Images share the quota of other files copied for a session.
 pub async fn store_tool_images(state: &AppState, session_id: &str, message: &Value) -> Option<Value> {
     let call = message.get("toolCallId").and_then(Value::as_str)?;
     let images = message.get("images").and_then(Value::as_array)?;
+    if !state.settings.read().await.bridge_enabled {
+        return None;
+    }
     let mut stored = Vec::new();
     for (index, image) in images.iter().take(MAX_IMAGES).enumerate() {
         let requested = image.get("name").and_then(Value::as_str).unwrap_or("image");

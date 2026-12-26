@@ -14,7 +14,7 @@ mod guard;
 mod input;
 mod launch;
 
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Path, State, WebSocketUpgrade, ws::{Message, WebSocket}},
@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
-use crate::{ApiResult, AppState};
+use crate::{ApiResult, AppState, activity::MentionKind};
 use super::{Caller, Endpoint, authorize_endpoint, companion_ports, socket::Cancellation};
 use input::{PointerKind, Request, Travel, Viewport};
 
@@ -70,7 +70,7 @@ async fn view(mut socket: WebSocket, state: AppState, endpoint: Endpoint) {
         let permit = state.live_view_permits.clone().try_acquire_owned();
         let running = async {
             let _permit = permit.map_err(|_| "Other live views are already open. Close one and try again.".to_string())?;
-            run(&mut socket, &endpoint).await
+            run(&mut socket, &state, &endpoint).await
         };
         tokio::select! {
             biased;
@@ -104,13 +104,27 @@ fn browsable_origin(endpoint: &Endpoint) -> String {
     if unspecified { format!("http://{}", endpoint.connect_authority) } else { endpoint.origin.clone() }
 }
 
-async fn run(socket: &mut WebSocket, endpoint: &Endpoint) -> Result<(), String> {
+/// Whether the agent wrote the address of a server on this local port, in any of its spellings.
+fn mentioned_servers(state: &AppState, session_id: &str) -> guard::Mentioned {
+    let (activity, session_id) = (state.activity.clone(), session_id.to_string());
+    Arc::new(move |port| {
+        let (activity, session_id) = (activity.clone(), session_id.clone());
+        Box::pin(async move {
+            let activity = activity.read().await;
+            ["http", "https"].iter().any(|scheme| ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].iter().any(|host| {
+                activity.mentions(&session_id, &format!("{scheme}://{host}:{port}"), MentionKind::Origin)
+            }))
+        })
+    })
+}
+
+async fn run(socket: &mut WebSocket, state: &AppState, endpoint: &Endpoint) -> Result<(), String> {
     let first = tokio::time::timeout(START_WAIT, next_request(socket)).await.ok().flatten();
     let Some(Request::Start { path, viewport }) = first else { return Ok(()) };
     let origin = browsable_origin(endpoint);
     let url = input::page_url(&origin, &path).ok_or("That address cannot be opened.")?;
     let program = find_browser().ok_or("No Chrome, Chromium, Edge or Brave was found on the computer running Pi.")?;
-    let guard = guard::Guard::start(companion_ports()).await.map_err(|error| format!("The live view could not start. {error}"))?;
+    let mut guard = guard::Guard::start(companion_ports(), endpoint.port, mentioned_servers(state, &endpoint.session_id)).await.map_err(|error| format!("The live view could not start. {error}"))?;
     let browser = launch::Browser::launch(&program, guard.port).await?;
     if let Some(port) = browser.devtools_port() {
         guard.refuse_devtools(port);

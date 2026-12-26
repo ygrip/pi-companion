@@ -1114,6 +1114,10 @@ async fn pictures_from_tools_become_session_files_and_the_feed_only_names_them()
     next_matching(&mut browser, |value| value.pointer("/message/event") == Some(&json!("tool.images"))).await;
     assert_eq!(session_files(&state, "pictures").await.len(), 1);
     assert_eq!(files_on_disk(&state, "pictures").await, 1);
+
+    state.settings.write().await.bridge_enabled = false;
+    let more = json!({ "toolCallId": "c2", "images": [image("late.png", TINY_PNG)] });
+    assert!(bridge::store_tool_images(&state, "pictures", &more).await.is_none(), "turning the bridge off stops new copies");
     let _ = fs::remove_dir_all(&state.temp_root).await;
 }
 

@@ -3,42 +3,90 @@
 //! A page opened in a real browser can navigate, frame or connect anywhere. Companion's console has
 //! no credentials, so a live view must never reach it, not even through a redirect, a frame, a
 //! popup or a WebSocket. Checking URLs in the browser would miss some of those; a proxy sees them
-//! all. It connects to this computer (except Companion and the browser's own control port) and to
+//! all. It connects to this computer (except Companion and the control ports of live views) and to
 //! public addresses, and refuses other machines on the local network.
+//!
+//! The person confirmed one local server. Its page may use other local servers the way it would in
+//! any browser (an API on another port), but only a server the agent mentioned opens as a page.
 
 use std::{
     convert::Infallible,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, atomic::{AtomicU16, Ordering}},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use axum::{
     body::Body,
-    http::{HeaderValue, Method, Request, Response, StatusCode, Uri, header},
+    http::{HeaderValue, Method, Request, Response, StatusCode, Uri, header, uri::Authority},
 };
-use hyper::{body::Incoming, service::service_fn};
+use futures_util::future::BoxFuture;
+use hyper::{body::Incoming, service::service_fn, upgrade::Upgraded};
 use hyper_util::rt::TokioIo;
-use tokio::{net::{TcpListener, TcpStream}, task::JoinHandle};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, task::JoinHandle};
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Whether the agent mentioned a server on this local port.
+pub type Mentioned = Arc<dyn Fn(u16) -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// Guard and browser control ports of every open view, so that a page cannot reach another view.
+static VIEW_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+fn view_ports() -> std::sync::MutexGuard<'static, Vec<u16>> {
+    VIEW_PORTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Guard {
     pub port: u16,
-    policy: Arc<Policy>,
+    ports: Vec<u16>,
     accept: JoinHandle<()>,
 }
 
 struct Policy {
-    refused_ports: Vec<u16>,
-    /// The browser's control port, known only once it runs.
-    devtools_port: AtomicU16,
+    companion_ports: Vec<u16>,
+    /// The server the person confirmed.
+    linked_port: u16,
+    mentioned: Mentioned,
 }
 
 #[derive(Debug, PartialEq)]
 enum Refusal {
     NotAllowed,
+    /// A local server that nobody linked to, opened as a page.
+    NotLinked,
     Unreachable,
+}
+
+fn is_local(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+/// Names that mean this computer to a browser. It also tells such servers what a request is for.
+fn is_local_name(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host.parse::<IpAddr>().is_ok_and(is_local)
+}
+
+/// The /56 a site commonly gets from its provider: neighbours there have public addresses too.
+fn site(ip: Ipv6Addr) -> u128 {
+    ip.to_bits() >> 72
+}
+
+fn is_own_network(own: IpAddr, target: IpAddr) -> bool {
+    match (own, target) {
+        (IpAddr::V6(own), IpAddr::V6(target)) => site(own) == site(target),
+        _ => own == target,
+    }
+}
+
+/// The address this computer would use to reach another one. Nothing is sent.
+fn own_address(target: SocketAddr) -> Option<IpAddr> {
+    let any: IpAddr = if target.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    let socket = UdpSocket::bind((any, 0)).ok()?;
+    socket.connect(target).ok()?;
+    Some(socket.local_addr().ok()?.ip())
 }
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
@@ -61,22 +109,37 @@ fn is_public(ip: IpAddr) -> bool {
 impl Policy {
     fn allows(&self, address: SocketAddr) -> bool {
         let port = address.port();
-        if self.refused_ports.contains(&port) || self.devtools_port.load(Ordering::Relaxed) == port {
+        if self.companion_ports.contains(&port) || view_ports().contains(&port) {
             return false;
         }
-        let ip = address.ip().to_canonical();
-        ip.is_loopback() || ip.is_unspecified() || is_public(ip)
+        is_local(address.ip()) || is_public(address.ip().to_canonical())
+    }
+
+    async fn is_linked(&self, port: u16) -> bool {
+        port == self.linked_port || (self.mentioned)(port).await
     }
 
     /// Connect to an address that was checked after name lookup, so a name cannot hide where it leads.
-    async fn dial(&self, authority: &axum::http::uri::Authority, default_port: u16) -> Result<TcpStream, Refusal> {
+    async fn dial(&self, authority: &Authority, default_port: u16) -> Result<TcpStream, Refusal> {
         let host = authority.host().trim_start_matches('[').trim_end_matches(']');
         let port = authority.port_u16().unwrap_or(default_port);
         let found = tokio::time::timeout(DIAL_TIMEOUT, tokio::net::lookup_host((host, port))).await;
         let addresses: Vec<SocketAddr> = found.map_err(|_| Refusal::Unreachable)?.map_err(|_| Refusal::Unreachable)?.collect();
-        let allowed: Vec<SocketAddr> = addresses.into_iter().filter(|address| self.allows(*address)).collect();
+        let mut allowed: Vec<SocketAddr> = addresses.into_iter().filter(|address| self.allows(*address)).collect();
+        // A name on the internet that leads here is not how anyone writes a local server.
+        if !is_local_name(host) && port != self.linked_port {
+            allowed.retain(|address| !is_local(address.ip()));
+        }
         if allowed.is_empty() {
             return Err(Refusal::NotAllowed);
+        }
+        let mut routed = false;
+        allowed.retain(|address| is_local(address.ip()) || own_address(*address).is_some_and(|own| {
+            routed = true;
+            !is_own_network(own, address.ip())
+        }));
+        if allowed.is_empty() {
+            return Err(if routed { Refusal::NotAllowed } else { Refusal::Unreachable });
         }
         match tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(allowed.as_slice())).await {
             Ok(Ok(stream)) => Ok(stream),
@@ -86,23 +149,30 @@ impl Policy {
 }
 
 impl Guard {
-    pub async fn start(mut refused_ports: Vec<u16>) -> std::io::Result<Self> {
+    pub async fn start(companion_ports: Vec<u16>, linked_port: u16, mentioned: Mentioned) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
-        refused_ports.push(port);
-        let policy = Arc::new(Policy { refused_ports, devtools_port: AtomicU16::new(0) });
-        let accept = tokio::spawn(serve(listener, policy.clone()));
-        Ok(Self { port, policy, accept })
+        view_ports().push(port);
+        let accept = tokio::spawn(serve(listener, Arc::new(Policy { companion_ports, linked_port, mentioned })));
+        Ok(Self { port, ports: vec![port], accept })
     }
 
-    pub fn refuse_devtools(&self, port: u16) {
-        self.policy.devtools_port.store(port, Ordering::Relaxed);
+    /// Refuse the control port of this view's browser, in every view.
+    pub fn refuse_devtools(&mut self, port: u16) {
+        view_ports().push(port);
+        self.ports.push(port);
     }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
         self.accept.abort();
+        let mut open = view_ports();
+        for port in &self.ports {
+            if let Some(position) = open.iter().position(|held| held == port) {
+                open.swap_remove(position);
+            }
+        }
     }
 }
 
@@ -138,8 +208,31 @@ fn refusal(status: StatusCode, message: String) -> Response<Body> {
 fn explain(refused: Refusal, authority: &str) -> Response<Body> {
     match refused {
         Refusal::NotAllowed => refusal(StatusCode::FORBIDDEN, format!("Pi Companion does not open {authority} in a live view.")),
+        Refusal::NotLinked => refusal(StatusCode::FORBIDDEN, format!("Pi has not mentioned {authority} in this session. Ask Pi for a link to open it.")),
         Refusal::Unreachable => refusal(StatusCode::BAD_GATEWAY, format!("Could not reach {authority}. Is the server still running?")),
     }
+}
+
+/// Whether a request opens a page or frame. Browsers say so to local servers, and pages cannot
+/// change it, so a request that does not say counts as one.
+fn opens_page(request: &Request<Incoming>) -> bool {
+    request.headers().get("sec-fetch-mode").is_none_or(|mode| mode == "navigate")
+}
+
+const TLS_HANDSHAKE: u8 = 0x16;
+
+/// Copy a tunnel both ways. Through one to a local server nobody linked to, only plain WebSockets
+/// pass: what an encrypted connection opens cannot be seen.
+async fn tunnel(browser: Upgraded, mut server: TcpStream, linked: bool) -> std::io::Result<()> {
+    let mut browser = TokioIo::new(browser);
+    if !linked {
+        let first = browser.read_u8().await?;
+        if first == TLS_HANDSHAKE {
+            return Ok(());
+        }
+        server.write_u8(first).await?;
+    }
+    tokio::io::copy_bidirectional(&mut browser, &mut server).await.map(|_| ())
 }
 
 async fn answer(policy: Arc<Policy>, mut request: Request<Incoming>) -> Result<Response<Body>, Infallible> {
@@ -147,14 +240,18 @@ async fn answer(policy: Arc<Policy>, mut request: Request<Incoming>) -> Result<R
         return Ok(refusal(StatusCode::BAD_REQUEST, "This address only serves Pi Companion's live view.".into()));
     };
     if request.method() == Method::CONNECT {
-        let mut server = match policy.dial(&authority, 443).await {
+        let server = match policy.dial(&authority, 443).await {
             Ok(stream) => stream,
             Err(refused) => return Ok(explain(refused, authority.as_str())),
+        };
+        let linked = match server.peer_addr() {
+            Ok(peer) => !is_local(peer.ip()) || policy.is_linked(peer.port()).await,
+            Err(_) => return Ok(explain(Refusal::Unreachable, authority.as_str())),
         };
         let upgrade = hyper::upgrade::on(&mut request);
         tokio::spawn(async move {
             let Ok(browser) = upgrade.await else { return };
-            let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(browser), &mut server).await;
+            let _ = tunnel(browser, server, linked).await;
         });
         return Ok(Response::new(Body::empty()));
     }
@@ -162,6 +259,9 @@ async fn answer(policy: Arc<Policy>, mut request: Request<Incoming>) -> Result<R
         Ok(stream) => stream,
         Err(refused) => return Ok(explain(refused, authority.as_str())),
     };
+    if opens_page(&request) && is_local_name(authority.host().trim_start_matches('[').trim_end_matches(']')) && !policy.is_linked(authority.port_u16().unwrap_or(80)).await {
+        return Ok(explain(Refusal::NotLinked, authority.as_str()));
+    }
     Ok(relay(server, request, authority.as_str()).await.unwrap_or_else(|| explain(Refusal::Unreachable, authority.as_str())))
 }
 
@@ -186,24 +286,44 @@ async fn relay(server: TcpStream, mut request: Request<Incoming>, authority: &st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn policy(refused_ports: Vec<u16>) -> Policy {
-        Policy { refused_ports, devtools_port: AtomicU16::new(9222) }
+    /// The agent mentioned these local ports.
+    fn mentioning(ports: Vec<u16>) -> Mentioned {
+        Arc::new(move |port| Box::pin(std::future::ready(ports.contains(&port))))
     }
 
     #[test]
     fn only_this_computer_and_public_addresses_are_reachable() {
-        let policy = policy(vec![43141]);
+        let policy = Policy { companion_ports: vec![43141], linked_port: 3000, mentioned: mentioning(vec![]) };
         for allowed in ["127.0.0.1:3000", "[::1]:5173", "0.0.0.0:8080", "[::ffff:127.0.0.1]:3000", "93.184.215.14:443", "[2606:4700::1]:443"] {
             assert!(policy.allows(allowed.parse().unwrap()), "{allowed}");
         }
         for refused in [
-            "127.0.0.1:43141", "[::1]:43141", "[::ffff:127.0.0.1]:43141", "192.168.1.5:43141", "127.0.0.1:9222",
+            "127.0.0.1:43141", "[::1]:43141", "[::ffff:127.0.0.1]:43141", "192.168.1.5:43141",
             "192.168.1.1:80", "10.0.0.8:80", "172.16.0.1:80", "169.254.169.254:80", "100.64.0.1:80", "224.0.0.1:80", "255.255.255.255:80",
             "[fe80::1]:80", "[fd00::1]:80", "[::ffff:192.168.1.1]:80", "[2002:c0a8:0101::1]:80", "[ff02::1]:80",
         ] {
             assert!(!policy.allows(refused.parse().unwrap()), "{refused}");
+        }
+    }
+
+    #[test]
+    fn public_addresses_of_the_own_network_are_not_the_internet() {
+        let own_network = |own: &str, target: &str| is_own_network(own.parse().unwrap(), target.parse().unwrap());
+        assert!(own_network("2001:db8:1:2::5", "2001:db8:1:2::1"), "a neighbour");
+        assert!(own_network("2001:db8:1:2::5", "2001:db8:1:7::1"), "another room of the same site");
+        assert!(!own_network("2001:db8:1:2::5", "2606:4700::1"));
+        assert!(own_network("93.184.215.14", "93.184.215.14"), "this computer by its public address");
+        assert!(!own_network("192.168.1.5", "93.184.215.14"));
+    }
+
+    #[test]
+    fn only_local_names_count_as_this_computer() {
+        for name in ["localhost", "App.localhost", "127.0.0.1", "::1", "0.0.0.0"] {
+            assert!(is_local_name(name), "{name}");
+        }
+        for name in ["localhost.example.com", "evil.example", "10.0.0.1"] {
+            assert!(!is_local_name(name), "{name}");
         }
     }
 
@@ -238,7 +358,7 @@ mod tests {
     async fn requests_and_tunnels_reach_a_local_server_but_never_companion() {
         let server = echo_server().await;
         let companion = echo_server().await;
-        let guard = Guard::start(vec![companion]).await.unwrap();
+        let mut guard = Guard::start(vec![companion], server, mentioning(vec![])).await.unwrap();
 
         let page = exchange(guard.port, &format!("GET http://localhost:{server}/a?b=1 HTTP/1.1\r\nHost: localhost:{server}\r\n\r\n")).await;
         assert!(page.contains("200 OK") && page.contains("GET /a?b=1 HTTP/1.1"), "{page}");
@@ -254,7 +374,40 @@ mod tests {
         guard.refuse_devtools(server);
         let devtools = exchange(guard.port, &format!("GET http://localhost:{server}/json HTTP/1.1\r\nHost: x\r\n\r\n")).await;
         assert!(devtools.starts_with("HTTP/1.1 403"), "{devtools}");
+        let other = Guard::start(vec![], server, mentioning(vec![])).await.unwrap();
+        for port in [server, guard.port] {
+            let sibling = exchange(other.port, &format!("GET http://localhost:{port}/json HTTP/1.1\r\nHost: x\r\n\r\n")).await;
+            assert!(sibling.starts_with("HTTP/1.1 403"), "a view cannot reach another one: {sibling}");
+        }
         let direct = exchange(guard.port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").await;
         assert!(direct.starts_with("HTTP/1.1 400"), "{direct}");
+    }
+
+    #[tokio::test]
+    async fn a_page_uses_other_local_servers_but_opens_only_linked_ones() {
+        let (linked, mentioned, other) = (echo_server().await, echo_server().await, echo_server().await);
+        let guard = Guard::start(vec![], linked, mentioning(vec![mentioned])).await.unwrap();
+        let get = async |port: u16, mode: &str| exchange(guard.port, &format!("GET http://localhost:{port}/ HTTP/1.1\r\nHost: x\r\n{mode}\r\n")).await;
+        for port in [linked, mentioned] {
+            assert!(get(port, "Sec-Fetch-Mode: navigate\r\n").await.contains("200 OK"));
+        }
+        assert!(get(other, "Sec-Fetch-Mode: cors\r\n").await.contains("200 OK"), "an API on another port");
+        let page = get(other, "Sec-Fetch-Mode: navigate\r\n").await;
+        assert!(page.starts_with("HTTP/1.1 403") && page.contains("Ask Pi for a link"), "{page}");
+        assert!(get(other, "").await.starts_with("HTTP/1.1 403"), "a request that does not say what it is for");
+
+        let through = async |port: u16, first: &[u8]| {
+            let mut stream = TcpStream::connect(("127.0.0.1", guard.port)).await.unwrap();
+            stream.write_all(format!("CONNECT localhost:{port} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+            let mut answer = vec![0; 1024];
+            let read = stream.read(&mut answer).await.unwrap();
+            assert!(answer[..read].starts_with(b"HTTP/1.1 200"));
+            stream.write_all(first).await.unwrap();
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut answer)).await.unwrap();
+            read.unwrap_or(0) > 0
+        };
+        assert!(through(other, b"GET /socket HTTP/1.1\r\n\r\n").await, "a WebSocket");
+        assert!(!through(other, b"\x16\x03\x01").await, "an encrypted page nobody linked to");
+        assert!(through(mentioned, b"\x16\x03\x01").await);
     }
 }

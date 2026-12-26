@@ -135,6 +135,7 @@ Optional environment variables (none are required):
 | Variable | Effect |
 |---|---|
 | PI_COMPANION_BROWSER | absolute path of the Chromium-based browser for live views, or `off` |
+| PI_COMPANION_BROWSER_NO_SANDBOX | `1` allows live views when the daemon runs as root, where the browser has no sandbox (containers) |
 | PI_COMPANION_SERVER | use this daemon binary |
 | PI_COMPANION_URL | daemon WebSocket URL (default ws://127.0.0.1:43721); autostart only happens for loopback URLs |
 | PI_COMPANION_AUTOSTART=0 | disable automatic starts/upgrades and startup monitoring (does not uninstall a previously registered service) |
@@ -358,7 +359,7 @@ To share a generated local report, the agent must first upload the chosen file t
 
 Pictures a tool returns to Pi (a browser screenshot, an image file it reads) appear under the activity they came from, as one picture or a row to scroll. Local images in a reply (`![Totals](out/totals.png)`) appear in place, and images you attached show in your message. Tap one to open the viewer: swipe or use the arrow keys for the other images of the same turn, tap to zoom, or download it.
 
-Tool pictures are PNG, JPEG, GIF or WebP, at most four per call and 7.5 MB together. They are stored as **Agent** files of the session, so they share its storage limit and are deleted with it. An image a reply mentions is copied when it scrolls into view, under the same rules as a [fetched file](#companion-bridge). Images on other servers are shown as links, so reading a reply never contacts them.
+Tool pictures are PNG, JPEG, GIF or WebP, at most four per call and 7.5 MB together. Turning the bridge off stops this. They are stored as **Agent** files of the session, so they share its storage limit and are deleted with it. An image a reply mentions is copied when it scrolls into view, under the same rules as a [fetched file](#companion-bridge). Images on other servers are shown as links, so reading a reply never contacts them.
 
 ### Companion bridge
 
@@ -374,7 +375,7 @@ Limits, all enforced by the daemon, not the UI:
 - Servers: `http://` on loopback only, the exact address (port included) must appear in the session's agent output, and Companion's own ports (43721/43722 or their overrides) are never bridged. Closing the preview, turning the bridge off, unsharing the session, archiving it, revoking the device or Pi stopping ends links for good, including responses already streaming; they are never revived. While Pi is disconnected nothing is bridged. If a close cannot reach the daemon (offline), it is retried and the link still lapses with its lease.
 - Each preview gets its own link, so two previews of one server never share it (16 per device per session). Relays are capped at 32 at once; streamed responses at 100 MiB, five minutes and 60 idle seconds; pages that are rewritten must arrive within 30 seconds (10 idle) or fail with 504.
 - Files: the path (symlinks resolved) must be inside the session's working directory, that session's own Companion temp folder, or `<temp>/pi-companion/.shared`. Other sessions' folders are never reachable. It must appear in the session's agent output as a whole path (`report.html.bak` does not vouch for `report.html`), be a regular file within the upload limit and MIME allowlist, and must not look like credentials (`.env*`, `.git`, `.ssh`, `.aws`, `*.pem`, `secrets.json`, `.git-credentials`, Companion's own state, and similar). Filename rules are a best-effort safety net, not a guarantee; the confirmation prompt is the real control. A session that reports no usable working directory cannot fetch files. What you typed into a prompt cannot vouch for a path or server. Paths with spaces work when written plainly or percent-encoded.
-- Live views: at most three at once, each a separate browser that ends with its link. It can reach this computer and public addresses, but never Companion's own ports or other machines on the local network. Downloads and file choosers are off.
+- Live views: at most three at once, each a separate browser that ends with its link. Its page can use other local servers, such as an API on another port, but only servers the agent mentioned open as pages. It can reach public addresses, but never Companion's own ports, other live views or other machines on the local network. Downloads and file choosers are off.
 - Relayed pages run in an opaque origin: no cookies are relayed. Root-relative URLs and absolute URLs to the bridged port (`http://localhost:3000/app.js` in `src`/`href`/`url()`/`@import`) are rewritten in HTML, CSS and JS; `fetch`/`Request`, XHR, `EventSource`, `sendBeacon` and `WebSocket` are redirected at runtime. WebSocket tunnels go only to the server the link was opened for, are capped, and end with the link. This is best effort (`srcset` and URLs built in script are not covered). Web Workers are not supported: the sandboxed frame has an opaque origin.
 - Automation sessions cannot use the bridge.
 

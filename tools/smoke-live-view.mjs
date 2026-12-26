@@ -23,6 +23,9 @@ async function freePort() {
 const seen = {};
 let newest = 0;
 let consolePort = 0;
+/** A server the agent never mentioned: the page may use it, but it does not open as a page. */
+const otherSaw = [];
+const other = createServer((request, response) => { otherSaw.push(request.url); response.end('other'); });
 const app = createServer((request, response) => {
   const url = new URL(request.url, 'http://localhost');
   if (url.pathname === '/report') {
@@ -35,6 +38,10 @@ const app = createServer((request, response) => {
   }
   if (url.pathname === '/escape') {
     response.writeHead(302, { location: `http://127.0.0.1:${consolePort}/` }).end();
+    return;
+  }
+  if (url.pathname === '/elsewhere') {
+    response.writeHead(302, { location: `http://localhost:${otherPort}/page` }).end();
     return;
   }
   response.setHeader('content-type', 'text/html');
@@ -57,6 +64,7 @@ document.querySelector('input').onkeydown = event => { if (event.key === 'Enter'
 document.querySelector('select').onchange = event => report({ chosen: event.target.value });
 addEventListener('scroll', () => report({ scrolled: Math.round(scrollY) }));
 addEventListener('resize', () => report({ width: innerWidth }));
+fetch('http://localhost:${otherPort}/api', { mode: 'no-cors' });
 // Nothing on the page may reach Companion's console, which has no credentials.
 const socket = new WebSocket('ws://127.0.0.1:${consolePort}/ws/browser');
 socket.onopen = () => report({ socket: 'open' }); socket.onerror = () => report({ socket: 'refused' });
@@ -74,6 +82,7 @@ async function until(check, what) {
 
 const profiles = async () => (await readdir(tmpdir())).filter(name => name.startsWith('pi-companion-view-'));
 const appPort = await listen(app);
+const otherPort = await listen(other);
 consolePort = await freePort();
 const devicePort = await freePort();
 const base = `http://127.0.0.1:${consolePort}`;
@@ -82,7 +91,7 @@ const before = new Set(await profiles());
 const home = await mkdtemp(join(tmpdir(), 'companion-live-smoke-'));
 const binary = process.env.COMPANION_BINARY ?? 'server/target/debug/pi-companion-server';
 const daemon = spawn(binary, [], {
-  env: { ...process.env, PI_COMPANION_HOME: home, PI_COMPANION_ADMIN_ADDR: `127.0.0.1:${consolePort}`, PI_COMPANION_DEVICE_ADDR: `127.0.0.1:${devicePort}` },
+  env: { ...process.env, ...(process.getuid?.() === 0 && { PI_COMPANION_BROWSER_NO_SANDBOX: '1' }), PI_COMPANION_HOME: home, PI_COMPANION_ADMIN_ADDR: `127.0.0.1:${consolePort}`, PI_COMPANION_DEVICE_ADDR: `127.0.0.1:${devicePort}` },
   stdio: ['ignore', 'ignore', 'inherit']
 });
 const daemonExit = new Promise(resolve => daemon.once('exit', resolve));
@@ -180,6 +189,12 @@ try {
   await until(() => page.locator('.live input').evaluate((node, port) => node.title.includes(String(port)), consolePort), 'redirect');
   await sleep(300);
   await page.screenshot({ path: join(tmpdir(), 'companion-live-refused.png') });
+  await address.fill('/elsewhere');
+  await address.press('Enter');
+  await until(() => page.locator('.live input').evaluate((node, port) => node.title.includes(String(port)), otherPort), 'redirect to an unmentioned server');
+  await sleep(300);
+  assert.ok(otherSaw.includes('/api'), 'the page can use a local API on another port');
+  assert.ok(!otherSaw.includes('/page'), 'an unmentioned server does not open as a page');
   await address.fill('/');
   await address.press('Enter');
   await until(async () => await address.inputValue() === '/', 'return');
@@ -218,6 +233,8 @@ try {
   daemon.kill();
   await daemonExit;
   app.close();
+  other.close();
+  other.closeAllConnections();
   app.closeAllConnections();
   await rm(home, { recursive: true, force: true });
 }

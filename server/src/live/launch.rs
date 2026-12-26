@@ -65,7 +65,27 @@ fn chosen(preference: Option<&str>, candidates: Vec<PathBuf>) -> Option<PathBuf>
     }
 }
 
+/// Chromium cannot sandbox pages as root. Root in a container may accept that explicitly.
+const NO_SANDBOX: &str = "PI_COMPANION_BROWSER_NO_SANDBOX";
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[cfg(not(unix))]
+fn is_root() -> bool {
+    false
+}
+
+fn may_run(root: bool, accepted: Option<&str>) -> bool {
+    !root || accepted == Some("1")
+}
+
 pub fn find_browser() -> Option<PathBuf> {
+    if !may_run(is_root(), std::env::var(NO_SANDBOX).ok().as_deref()) {
+        return None;
+    }
     chosen(std::env::var(OVERRIDE).ok().as_deref(), candidates())
 }
 
@@ -89,9 +109,7 @@ fn arguments(profile: &Path, proxy_port: u16) -> Vec<String> {
     ].into_iter().map(String::from).collect();
     arguments.push(format!("--proxy-server=http://127.0.0.1:{proxy_port}"));
     arguments.push(format!("--user-data-dir={}", profile.display()));
-    // Chromium refuses to start its sandbox as root, which only happens in containers.
-    #[cfg(unix)]
-    if unsafe { libc::geteuid() } == 0 {
+    if is_root() {
         arguments.push("--no-sandbox".into());
     }
     arguments.push("about:blank".into());
@@ -214,6 +232,13 @@ mod tests {
         assert_eq!(chosen(Some("off"), found()), None);
         assert_eq!(chosen(Some("chrome"), found()), None, "a bare name is never looked up in the working directory");
         assert_eq!(chosen(Some(program.to_str().unwrap()), vec![]), Some(program));
+    }
+
+    #[test]
+    fn root_must_accept_a_browser_without_a_sandbox() {
+        assert!(may_run(false, None));
+        assert!(!may_run(true, None) && !may_run(true, Some("")));
+        assert!(may_run(true, Some("1")));
     }
 
     #[test]
