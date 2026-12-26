@@ -74,10 +74,13 @@ fn site(ip: Ipv6Addr) -> u128 {
     ip.to_bits() >> 72
 }
 
+/// Whether a public address belongs to the network this computer is in. Its real size is not known
+/// here, so IPv4 compares the /24 that a computer with a public address usually shares.
 fn is_own_network(own: IpAddr, target: IpAddr) -> bool {
     match (own, target) {
         (IpAddr::V6(own), IpAddr::V6(target)) => site(own) == site(target),
-        _ => own == target,
+        (IpAddr::V4(own), IpAddr::V4(target)) => own.to_bits() >> 8 == target.to_bits() >> 8,
+        _ => false,
     }
 }
 
@@ -314,6 +317,8 @@ mod tests {
         assert!(own_network("2001:db8:1:2::5", "2001:db8:1:7::1"), "another room of the same site");
         assert!(!own_network("2001:db8:1:2::5", "2606:4700::1"));
         assert!(own_network("93.184.215.14", "93.184.215.14"), "this computer by its public address");
+        assert!(own_network("93.184.215.14", "93.184.215.77"), "a neighbour with a public address");
+        assert!(!own_network("93.184.215.14", "93.184.216.14"));
         assert!(!own_network("192.168.1.5", "93.184.215.14"));
     }
 
