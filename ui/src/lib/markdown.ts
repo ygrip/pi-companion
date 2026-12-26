@@ -3,6 +3,27 @@ import type { HLJSApi } from 'highlight.js';
 import { Marked, type MarkedExtension } from 'marked';
 import type { Mermaid } from 'mermaid';
 
+function escapeAttribute(text: string) {
+  const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return text.replace(/[&<>"']/g, character => escapes[character]);
+}
+
+/**
+ * A local image becomes a placeholder that `inlineImages` fills with an authenticated copy. A remote
+ * one becomes a link: loading it would tell another server that, and when, this reply was read.
+ */
+export function imageHtml(href: string, alt: string) {
+  const name = escapeAttribute(alt);
+  if (/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(href)) return `<img src="${escapeAttribute(href)}" alt="${name}">`;
+  if (/^https?:\/\//i.test(href)) return `<a href="${escapeAttribute(href)}">${name || 'Image'}</a>`;
+  let reference = href;
+  // Markdown writes spaces in a path as %20; the computer knows the real name.
+  if (!/^file:/i.test(href)) {
+    try { reference = decodeURIComponent(href); } catch { /* A literal % in the name. */ }
+  }
+  return `<span class="inline-image" data-image-ref="${escapeAttribute(reference)}" data-image-alt="${name}">${name}</span>`;
+}
+
 /**
  * Pi's replies are Markdown. Render them to sanitized HTML; code highlighting and Mermaid
  * diagrams are applied afterwards by the `prettify` action, loading their libraries lazily.
@@ -15,12 +36,10 @@ const markdownOptions: MarkedExtension = {
       if (!/^file:\/\//i.test(token.href)) return false;
       // DOMPurify removes file: hrefs. Keep the reference as inert data so Companion's
       // delegated handler can request explicit confirmation through the scoped bridge.
-      const reference = token.href.replace(/[&<>"']/g, character => {
-        const escapes: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-        return escapes[character];
-      });
+      const reference = escapeAttribute(token.href);
       return `<a href="#" data-bridge-ref="${reference}">${this.parser.parseInline(token.tokens)}</a>`;
-    }
+    },
+    image(token) { return imageHtml(token.href, token.text); }
   }
 };
 const markdown = new Marked(markdownOptions);

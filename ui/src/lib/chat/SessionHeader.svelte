@@ -2,13 +2,11 @@
   import Icon from '../Icon.svelte';
   import ModelPicker from '../ModelPicker.svelte';
   import ArchiveSession from '../ArchiveSession.svelte';
-  import LocalLinks from '../LocalLinks.svelte';
   import { companion } from '../companion.svelte.ts';
   import { relativeTime, sessionTitle, shortModelName, statusLabel } from '../format.ts';
-  import { localLinks } from '../local-links.ts';
   import { contextUsage, estimatedCost, unattributedUsage } from '../usage.ts';
   import type { Session } from '../types.ts';
-  import type { Workspace } from './workspace.svelte.ts';
+  import type { Panel, Workspace } from './workspace.svelte.ts';
   import type { Inspector } from './viewport.svelte.ts';
   import { editedPaths } from './conversation.ts';
   import WorkDialogs from './WorkDialogs.svelte';
@@ -22,7 +20,6 @@
   const changes = $derived(editedPaths(chat.feed));
   const context = $derived(contextUsage(session.telemetry?.context));
   const share = $derived(contextShare(context));
-  const links = $derived(localLinks(chat.feed));
   const headline = $derived.by(() => {
     if (session.compacting) return 'Compacting…';
     return statusLabel[session.status];
@@ -37,6 +34,9 @@
     const [first] = usage.split(' · ');
     if (first.endsWith('%')) return first;
     return '';
+  }
+  function describedBy(count: number, id: string) {
+    if (count) return id;
   }
   function closeMenu() {
     menu.open = false;
@@ -57,10 +57,12 @@
   function openBackground() { closeMenu(); work.openBackground(); }
   function openTasks() { closeMenu(); work.openTasks(); }
   function openModel() { closeMenu(); chat.modelPicker?.open(); }
-  function openLink(url: string) {
-    closeMenu();
-    chat.preview = { kind: 'bridge-endpoint', sessionId: chat.id, url };
+  function openPanel(panel: Panel) {
+    menu.open = false;
+    void inspector.show(chat, panel, menu.querySelector('summary') ?? undefined);
   }
+  function compact() { closeMenu(); void chat.compact(); }
+  function reload() { closeMenu(); void chat.reload(); }
 </script>
 
 <svelte:window onpointerdown={outside} onfocusin={outside} onkeydown={menuKey} />
@@ -77,29 +79,29 @@
     </small>
   </button>
   {#if session.compacting}<span class="sr-only" role="status">Compacting…</span>{/if}
-  {#if !chat.readOnly}
-    <button class="btn btn-icon control direct" aria-expanded={chat.tab === 'changes'} aria-label="Review changes" aria-describedby="changes-history-note" title="Changes · paths edited in conversation history, not a Git total" onclick={event => inspector.show(chat, 'changes', event.currentTarget)}>
-      <Icon name="diff" size={18} />{#if changes}<span class="badge count">{changes}</span>{/if}
-    </button>
-    <span class="sr-only" id="changes-history-note">{changes} distinct paths edited in visible history</span>
-    <button class="btn btn-icon control direct" aria-expanded={chat.tab === 'files'} aria-label="Shared files" title="Shared files" onclick={event => inspector.show(chat, 'files', event.currentTarget)}>
-      <Icon name="folder" size={18} />{#if chat.files.length}<span class="badge count">{chat.files.length}</span>{/if}
-    </button>
-  {/if}
   <details bind:this={menu}>
     <summary class="btn btn-icon control" aria-label="Session options" title="Session options"><Icon name="more" /></summary>
     <div class="actions">
-      <button class="btn btn-ghost" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={16} />Background work <b>{active.length} active</b></button>
-      <button class="btn btn-ghost" onclick={openTasks} aria-haspopup="dialog"><Icon name="plan" size={16} />Tasks <b>{completed}/{leaves.length}</b></button>
-      {#if chat.modelSupported && !chat.readOnly && !ended}
-        <button class="btn btn-ghost" onclick={openModel} aria-haspopup="dialog" title="Change model and thinking effort"><Icon name="lightning" size={16} />Change model <b>{session.mainModel || 'Model'}</b></button>
+      {#if !chat.readOnly && !ended}
+        <button class="btn btn-ghost" onclick={() => openPanel('changes')} aria-label="Review changes" aria-describedby={describedBy(changes, 'changes-count')}><Icon name="diff" size={17} />Changes{#if changes}<b id="changes-count" title="Files Pi edited in this conversation">{changes} edited</b>{/if}</button>
+        <button class="btn btn-ghost" onclick={() => openPanel('files')} aria-label="Shared files" aria-describedby={describedBy(chat.files.length, 'files-count')}><Icon name="folder" size={17} />Files{#if chat.files.length}<b id="files-count">{chat.files.length}</b>{/if}</button>
       {/if}
-      {#if !chat.readOnly && chat.compactSupported}
-        <button class="btn btn-ghost" disabled={!chat.canCompact} onclick={() => { closeMenu(); void chat.compact(); }} title="Summarize earlier context when Pi is connected and idle"><Icon name="compact" size={16} />{#if session.compacting || chat.compacting}Compacting…{:else}Compact session{/if}</button>
+      <button class="btn btn-ghost" onclick={openBackground} aria-haspopup="dialog"><Icon name="activity" size={17} />Background work{#if active.length}<b>{active.length} active</b>{/if}</button>
+      <button class="btn btn-ghost" onclick={openTasks} aria-haspopup="dialog"><Icon name="plan" size={17} />Tasks{#if leaves.length}<b>{completed}/{leaves.length}</b>{/if}</button>
+      {#if !chat.readOnly && !ended && (chat.modelSupported || chat.compactSupported || chat.reloadSupported)}
+        <hr />
+        {#if chat.modelSupported}
+          <button class="btn btn-ghost" onclick={openModel} aria-haspopup="dialog" title="Change model and thinking effort"><Icon name="lightning" size={17} />Change model</button>
+        {/if}
+        {#if chat.compactSupported}
+          <button class="btn btn-ghost" disabled={!chat.canCompact} onclick={compact} title="Summarize earlier messages to free up context"><Icon name="compact" size={17} />{#if session.compacting || chat.compacting}Compacting…{:else}Compact session{/if}{#if share}<b>{share} used</b>{/if}</button>
+        {/if}
+        {#if chat.reloadSupported}
+          <button class="btn btn-ghost" disabled={!chat.canReload} onclick={reload} title="Reload extensions, skills, prompts and settings"><Icon name="refresh" size={17} />{#if chat.reloading}Reloading…{:else}Reload session{/if}</button>
+        {/if}
+        {#if !chat.idle}<small>Compact and reload need Pi to be idle.</small>{/if}
       {/if}
-      <LocalLinks {links} onopen={openLink} />
-      <ArchiveSession {session} redirect />
-      {#if !ended}<small>Only ended sessions can be archived.</small>{/if}
+      {#if ended}<hr /><ArchiveSession {session} redirect />{/if}
     </div>
   </details>
 </header>
@@ -125,8 +127,8 @@
   onclose={() => { if (document.activeElement === document.body) menu.querySelector('summary')?.focus(); }} />
 
 <style>
-  header { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 6px 8px 8px; }
-  header .control { flex: none; border-color: transparent; border-radius: var(--clay-radius-sm); background: var(--clay-surface); color: var(--text-2); }
+  header { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 8px; }
+  header .control { flex: none; border-color: transparent; border-radius: var(--clay-radius-sm); background: var(--clay-surface); box-shadow: var(--clay-soft); color: var(--text-2); }
   header .control:hover { border-color: transparent; background: var(--surface-2); color: var(--text); }
   .title { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); align-content: center; padding: 2px 6px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); text-align: left; line-height: 1.3; }
   .title:hover { background: var(--surface-3); }
@@ -138,17 +140,15 @@
   .detail.model { flex: 0 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; }
   small, dt { font-size: .78rem; color: var(--text-2); }
   b { color: var(--accent-text); font-size: .8rem; }
-  .direct { position: relative; flex: none; }
-  .direct .badge { position: absolute; top: 3px; right: 1px; min-width: 16px; height: 16px; padding: 0 4px; font-size: .65rem; pointer-events: none; }
-  header [aria-expanded=true], details[open] > summary { color: var(--accent-text); background: var(--accent-soft); box-shadow: var(--clay-pressed); }
+  details[open] > summary { color: var(--accent-text); background: var(--accent-soft); box-shadow: var(--clay-pressed); }
   details { position: relative; flex: none; }
   summary::-webkit-details-marker { display: none; }
-  .actions { display: grid; grid-template-columns: minmax(0,1fr); align-content: start; gap: 2px; position: absolute; right: 0; top: calc(100% + 6px); z-index: 6; width: min(300px, 94cqw); max-height: calc(100cqh - 64px); overflow: auto; padding: 8px; background: var(--surface); box-shadow: var(--clay-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+  .actions { display: grid; grid-template-columns: minmax(0,1fr); align-content: start; gap: 2px; position: absolute; right: 0; top: calc(100% + 6px); z-index: 6; width: min(300px, 94cqw); max-height: calc(100cqh - 64px); overflow: auto; padding: 8px; background: var(--surface); box-shadow: var(--clay-raised); border: 1px solid var(--border); border-radius: var(--clay-radius); }
   /* Global so that buttons rendered by child components line up with the rest of the menu. */
   .actions :global(.btn) { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; font-size: .9rem; padding-inline: 14px; }
-  .actions b { margin-left: auto; }
-  /* Sits under the archive label: button border and padding, icon, then gap. */
-  .actions small { margin-top: -10px; padding: 0 14px 8px 39px; white-space: normal; }
+  .actions b { margin-left: auto; padding-left: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .actions small { padding: 0 14px 6px; white-space: normal; }
+  hr { width: calc(100% - 28px); margin: 6px auto; border: 0; border-top: 1px solid var(--border); }
   dialog { width: min(480px,94vw); max-height: 92dvh; overflow-wrap: anywhere; color: var(--text); margin: auto; padding: 20px; }
   dialog::backdrop, :global(.workspace .model-popup::backdrop) { background: var(--overlay); }
   :global(.workspace .model-popup) { margin: auto; max-height: 92dvh; padding: 16px; border-radius: var(--clay-radius); border: 1px solid var(--border); background: var(--surface); color: var(--text); box-shadow: var(--clay-raised); overflow-wrap: anywhere; }
@@ -162,7 +162,7 @@
   dl { display: grid; gap: 12px; }
   dd { margin: 2px 0; font-size: .9rem; }
   @container (width < 500px) {
-    header { gap: 4px; padding: 8px 10px; }
+    header { gap: 6px; padding: 8px 10px; }
     /* The status dot shows this; the words stay available to screen readers. */
     .status-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .status-word + .detail::before { content: none; }

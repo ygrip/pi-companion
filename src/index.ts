@@ -3,7 +3,9 @@ import { Type } from "typebox";
 import { formatAnswers, toQuestions } from "./ask.js";
 import { CompanionBridge } from "./bridge.js";
 import { goalEvent, goalToolFailed } from "./goal-activity.ts";
+import { RELOAD_COMMAND } from "./remote-commands.ts";
 import { completedCompaction, failedCompaction } from "./compaction.ts";
+import { toolImages } from "./tool-images.ts";
 import { ToolProgress } from "./tool-progress.ts";
 import { adminHttpUrl, ensureDaemon } from "./daemon.js";
 import { ProviderQuotaPoller, providerError } from "./provider-status.ts";
@@ -108,7 +110,7 @@ export default function companionExtension(pi: ExtensionAPI) {
     if (notice && bridge.isRemoteEnabled()) bridge.emit("goal.status", notice);
   });
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     // Restore only this session's explicit opt-in, never the previous session's.
     sharingGeneration += 1;
     quotas.stop();
@@ -116,6 +118,7 @@ export default function companionExtension(pi: ExtensionAPI) {
     bridge.close();
     bridge = createBridge(ctx.sessionManager?.getSessionId?.());
     bridge.setContext(ctx);
+    if (event.reason === "reload") bridge.announceReload();
     bridge.emit("session.start", { cwd: ctx.cwd });
     const sharing = ctx.sessionManager?.getEntries?.().filter(entry =>
       entry.type === "custom" && entry.customType === "companion:sharing"
@@ -216,8 +219,11 @@ export default function companionExtension(pi: ExtensionAPI) {
     if (update.type === "text_delta") bridge.emit("assistant.delta", { kind: "text", delta: update.delta });
     else if (update.type === "thinking_delta") bridge.emit("assistant.delta", { kind: "thinking", delta: update.delta });
   });
+  /** Arguments of running calls, only to name the pictures they return. */
+  const runningArgs = new Map<string, unknown>();
   pi.on("tool_execution_start", (event, ctx) => {
     bridge.setContext(ctx);
+    runningArgs.set(event.toolCallId, event.args);
     // Publish a relayed question before anything else so the companion shows it immediately.
     bridge.toolDialogs.start(event.toolName, event.toolCallId, event.args);
     bridge.beginBackgroundOutputRequest(event.toolCallId, event.toolName, event.args);
@@ -239,6 +245,8 @@ export default function companionExtension(pi: ExtensionAPI) {
     bridge.finishBackgroundOutputRequest(event.toolCallId, event.result, event.isError);
     bridge.ingestBackgroundWork(event.toolName, event.result?.details);
     toolProgress.finish(event.toolCallId);
+    bridge.sendToolImages(event.toolCallId, toolImages(event.toolName, runningArgs.get(event.toolCallId), event.result));
+    runningArgs.delete(event.toolCallId);
     bridge.emit("tool.end", {
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -254,8 +262,11 @@ export default function companionExtension(pi: ExtensionAPI) {
     if (daemonMonitor) clearInterval(daemonMonitor);
     daemonMonitor = undefined;
     sharingGeneration += 1;
-    bridge.updateStatus("stopped");
-    bridge.emit("session.shutdown", event);
+    // A reload keeps the session: the daemon shows it reconnecting until the new bridge registers.
+    if (event.reason !== "reload") {
+      bridge.updateStatus("stopped");
+      bridge.emit("session.shutdown", event);
+    }
     bridge.close();
   });
 
@@ -417,6 +428,14 @@ export default function companionExtension(pi: ExtensionAPI) {
   pi.registerCommand("companion", {
     description: "Enable Pi Companion for this session and show the dashboard address (`/companion off` to stop sharing)",
     handler: async (args, ctx) => setSharing(args.trim().toLowerCase() !== "off", ctx)
+  });
+
+  pi.registerCommand(RELOAD_COMMAND, {
+    description: "Reload this session, as /reload does (used by Pi Companion)",
+    handler: async (_args, ctx) => {
+      // The runtime is replaced here: nothing of this instance may be used afterwards.
+      await ctx.reload();
+    }
   });
 
   pi.registerCommand("remote-control", {

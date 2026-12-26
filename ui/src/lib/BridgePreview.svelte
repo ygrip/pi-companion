@@ -12,19 +12,23 @@
 </script>
 
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import LiveView from './LiveView.svelte';
   import { errorMessage } from './toast.svelte.ts';
   import { BridgeLease, type BridgeLink } from './bridge-lease.ts';
-  import type { BridgeTarget } from './artifact-preview.ts';
+  import { imagePreviewMime, type BridgeTarget } from './artifact-preview.ts';
   import type { TempFile } from './types.ts';
 
-  let { target, onfile, onclose }: { target: BridgeTarget; onfile: (file: TempFile) => void; onclose: () => void } = $props();
+  let { target, onfile, onshare, onclose }: { target: BridgeTarget; onfile: (file: TempFile) => void; onshare?: (picture: File) => void; onclose: () => void } = $props();
   let dialog = $state<HTMLDialogElement | null>(null);
   let busy = $state(false);
   let downloading = $state(false);
   let error = $state('');
   let frame = $state<BridgeLink | undefined>();
   let fullscreen = $state(false);
+  /** Live: a browser on that computer shows the page. Otherwise this device loads it through the relay. */
+  let live = $state(false);
   let closing = false;
   let disposed = false;
   /**
@@ -70,6 +74,11 @@
     onclose();
   }
 
+  // Tapping a picture is the request to see it, so it opens without a second question.
+  onMount(() => {
+    if (target.kind === 'bridge-file' && imagePreviewMime({ name: title })) void fetchFile(false);
+  });
+
   /** Both buttons fetch; download also saves the copy to this device. */
   async function fetchFile(download: boolean) {
     if (target.kind !== 'bridge-file' || busy) return;
@@ -96,6 +105,7 @@
       const link = await companion.bridgeEndpoint(target.sessionId, target.url);
       // Closed while the request was in flight: the lease revokes the new link instead of showing it.
       frame = lease.accept(link);
+      live = Boolean(frame?.live);
     } catch (cause) {
       if (!disposed) error = errorMessage(cause);
     } finally {
@@ -104,26 +114,27 @@
   }
 </script>
 
-<dialog class="bridge-preview" class:fullscreen bind:this={dialog} aria-labelledby="bridge-preview-title" onclose={close} oncancel={(event) => { event.preventDefault(); if (fullscreen) fullscreen = false; else close(); }} onclick={(event) => { if (event.target === dialog) close(); }}>
+<dialog class="bridge-preview" class:fullscreen class:live={frame && live} bind:this={dialog} aria-labelledby="bridge-preview-title" onclose={close} oncancel={(event) => { event.preventDefault(); if (fullscreen) fullscreen = false; else close(); }} onclick={(event) => { if (event.target === dialog) close(); }}>
   <header class="bridge-header">
     <div class="bridge-heading">
-      <span class="eyebrow">Companion bridge</span>
       <h2 id="bridge-preview-title">{title}</h2>
       <p class="bridge-description">
-        {#if target.kind === 'bridge-file'}File on the computer running Pi{:else}Server on the computer running Pi{/if}
+        {#if frame && live}Live from the computer running Pi{:else if frame}Loaded on this device{:else}On the computer running Pi{/if}
       </p>
     </div>
     <div class="bridge-actions">
+      {#if frame?.live && !live}<button type="button" class="btn btn-ghost" onclick={() => live = true}>Show live</button>{/if}
       {#if frame}
-        <button type="button" class="btn btn-ghost btn-icon" aria-label={fullscreen ? 'Exit full screen' : 'Enter full screen'} aria-pressed={fullscreen} onclick={() => fullscreen = !fullscreen}><Icon name={fullscreen ? 'minimize' : 'maximize'} /></button>
+        <button type="button" class="btn btn-ghost btn-icon" aria-label={fullscreen ? 'Exit full screen' : 'Enter full screen'} aria-pressed={fullscreen} data-fullscreen onclick={() => fullscreen = !fullscreen}><Icon name={fullscreen ? 'minimize' : 'maximize'} /></button>
       {/if}
       <button type="button" class="btn btn-ghost btn-icon" aria-label="Close" onclick={close}><Icon name="close" /></button>
     </div>
   </header>
 
   <div class="bridge-body">
-    {#if frame}
-      <p class="bridge-note">Relayed through Pi Companion from <code>{frame.origin}</code>. The page is sandboxed: no cookies, no access to Companion. Closing this window ends the link, including any new tab opened from it.</p>
+    {#if frame && live}
+      <LiveView path={frame.path} origin={frame.origin} {onshare} onfallback={() => live = false} />
+    {:else if frame}
       <iframe class="bridge-frame" title={'Local server: ' + frame.origin} src={frame.path} sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; payment 'none'; usb 'none'"></iframe>
     {:else}
       <div class="bridge-confirm">
@@ -131,22 +142,19 @@
         {#if target.kind === 'bridge-file'}
           <h3>Fetch this file from the computer running Pi?</h3>
           <code class="bridge-address">{subject}</code>
-          <p>Companion copies it into this session’s shared files so you can preview or download it here. Only files the agent mentioned, inside the session’s working directory or this session’s Companion folders, can be fetched. Files that look like credentials are skipped, but names cannot catch every secret, so check the path first.</p>
+          <p>A copy is added to this session’s shared files. Check the path first: it could hold something private.</p>
         {:else}
-          <h3>Open this local server through Companion?</h3>
+          <h3>Open this local server?</h3>
           <code class="bridge-address">{subject}</code>
-          <p>While it is open, Companion relays this device’s requests to that server on the computer running Pi. Only localhost servers the agent mentioned can be opened. Pages run sandboxed; cookies are not relayed. Closing this window ends the link.</p>
+          <p>A browser on that computer opens it, and you see and control it from here. It has its own empty profile, and closing this window ends it.</p>
         {/if}
         {#if error}<p class="bridge-error" role="alert"><Icon name="alert" size={16} />{error}</p>{/if}
       </div>
     {/if}
   </div>
 
-  <footer class="bridge-footer">
-    {#if frame}
-      <a class="btn" href={frame.path} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open in new tab<Icon name="chevron" size={16} /></a>
-      <button type="button" class="btn btn-primary" onclick={close}>Close</button>
-    {:else if target.kind === 'bridge-file'}
+  {#if !frame}<footer class="bridge-footer">
+    {#if target.kind === 'bridge-file'}
       <div class="file-actions">
         <button type="button" class="btn btn-primary file-action" disabled={busy} onclick={() => fetchFile(false)}>
           <Icon name="file" size={20} />
@@ -165,6 +173,10 @@
       <button type="button" class="btn btn-primary" disabled={busy} onclick={openEndpoint}><Icon name="link" size={16} />{#if busy}Opening…{:else}Open server{/if}</button>
     {/if}
   </footer>
+  {:else if !live}<footer class="bridge-footer">
+    <p class="bridge-description">Sign-in and saved data do not work in this mode.</p>
+    <a class="btn" href={frame.path} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open in new tab<Icon name="chevron" size={16} /></a>
+  </footer>{/if}
 </dialog>
 
 <style>
@@ -175,9 +187,8 @@
   .bridge-header { border-bottom: 1px solid var(--border); }
   .bridge-heading { min-width: 0; display: grid; gap: 4px; }
   .bridge-heading h2 { margin: 0; font-size: 1.15rem; line-height: 1.35; overflow-wrap: anywhere; }
-  .bridge-description, .bridge-note { margin: 0; color: var(--text-2); font-size: .84rem; line-height: 1.6; }
+  .bridge-description { margin: 0; color: var(--text-2); font-size: .84rem; line-height: 1.6; }
   .bridge-body { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-  .bridge-note { padding: 14px 24px; }
   .bridge-frame { display: block; width: 100%; height: min(66dvh, 720px); border: 0; border-top: 1px solid var(--border); background: white; }
   .bridge-confirm { display: grid; justify-items: center; gap: 12px; padding: 36px 24px; text-align: center; }
   .bridge-confirm :global(.icon) { color: var(--accent-text); }
@@ -185,6 +196,7 @@
   .bridge-confirm p { max-width: 62ch; color: var(--text-2); overflow-wrap: anywhere; }
   .bridge-address { display: block; max-width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-sunken); overflow-wrap: anywhere; font-size: .8rem; user-select: text; }
   .bridge-error { display: flex; align-items: center; gap: 8px; color: var(--danger); }
+  .bridge-footer > .bridge-description { flex: 1; }
   .bridge-footer { justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid var(--border); background: var(--surface-2); }
   .file-actions { display: grid; gap: 8px; width: min(100%, 440px); margin-inline: auto; }
   .file-actions .file-action { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 12px 16px; text-align: left; border-radius: var(--radius-lg); white-space: normal; }
@@ -198,11 +210,16 @@
   .bridge-preview.fullscreen { width: 100vw; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
   .bridge-preview.fullscreen .bridge-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
   .bridge-preview.fullscreen .bridge-frame { flex: 1; height: auto; min-height: 0; }
+  .bridge-preview.live[open] { height: calc(100dvh - 32px); }
+  .live .bridge-header { padding: 10px 12px 10px 20px; }
+  .live .bridge-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
   @media (max-width: 600px) {
+    .bridge-preview.live[open] { width: 100vw; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+    .live [data-fullscreen] { display: none; }
+    .live .bridge-header { padding: max(6px, env(safe-area-inset-top)) 6px 6px 16px; }
     .bridge-preview { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: var(--radius-lg); }
     .bridge-header, .bridge-footer { padding: 16px; gap: 12px; }
     .bridge-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
-    .bridge-note { padding: 12px 16px; }
     .bridge-heading h2 { font-size: 1rem; }
     .bridge-footer .btn { flex: 1; }
   }

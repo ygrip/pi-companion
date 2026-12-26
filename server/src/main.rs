@@ -95,6 +95,8 @@ struct AppState {
     /// Caps how many bridged responses are relayed at once.
     bridge_permits: Arc<tokio::sync::Semaphore>,
     bridge_socket_permits: Arc<tokio::sync::Semaphore>,
+    /// Caps how many live views (a browser each) run at once.
+    live_view_permits: Arc<tokio::sync::Semaphore>,
     /// Caps how many bridged files are copied at once.
     bridge_copy_permits: Arc<tokio::sync::Semaphore>,
     pairings: Arc<RwLock<HashMap<String, PairingInvite>>>,
@@ -134,6 +136,7 @@ impl AppState {
             bridge_client: bridge::new_client(),
             bridge_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_CONCURRENT_RELAYS)),
             bridge_socket_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_CONCURRENT_SOCKETS)),
+            live_view_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_LIVE_VIEWS)),
             bridge_copy_permits: Arc::new(tokio::sync::Semaphore::new(bridge::MAX_CONCURRENT_COPIES)),
             pairings: Arc::new(RwLock::new(HashMap::new())),
             code_failures: Arc::new(Mutex::new(Vec::new())),
@@ -325,6 +328,7 @@ async fn main() {
         } }
     });
     print_banner(&state).await;
+    tokio::spawn(stop_on_signal(state.shutdown_tx.clone()));
 
     // Small, latency-sensitive frames (questions, answers, deltas): disable Nagle.
     let (local_result, remote_result) = tokio::join!(
@@ -334,8 +338,35 @@ async fn main() {
             .with_graceful_shutdown(async move { let _ = remote_shutdown.recv().await; })
     );
     automation::cancel_all(&state).await;
+    bridge::live_profiles_deleted().await;
     local_result.expect("local server failed");
     remote_result.expect("remote server failed");
+}
+
+/// Ctrl+C or the service manager: stop like the shutdown endpoint does, so that automation runs and
+/// live view browsers end with the daemon. A second signal, or a stop that hangs, exits at once.
+async fn stop_on_signal(shutdown: broadcast::Sender<()>) {
+    stop_signal().await;
+    let _ = shutdown.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(6), stop_signal()).await;
+    std::process::exit(0);
+}
+
+#[cfg(unix)]
+async fn stop_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut terminate) = signal(SignalKind::terminate()) else { return std::future::pending().await };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn stop_signal() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 fn local_router(state: AppState) -> Router {
@@ -359,6 +390,7 @@ fn local_router(state: AppState) -> Router {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/shutdown", post(shutdown_daemon))
         .route("/ws/browser", get(browser_ws))
+        .route("/ws/live/{token}", get(bridge::live_local))
         .route("/ws/bridge/{session_id}", get(bridge_ws))
         .fallback(get(assets::serve))
         .layer(middleware::from_fn_with_state(state.clone(), require_console_origin))
@@ -388,6 +420,7 @@ fn remote_router(state: AppState) -> Router {
         .route("/api/sessions/{session_id}/bridge/endpoint/revoke", post(bridge::revoke_endpoint_remote))
         .route("/api/sessions/{session_id}/bridge/endpoint/renew", post(bridge::renew_endpoint_remote))
         .route("/ws/browser", get(browser_ws_remote))
+        .route("/ws/live/{token}", get(bridge::live_remote))
         .fallback(get(assets::serve))
         .layer(middleware::from_fn_with_state(state.clone(), require_device_origin))
         .layer(DefaultBodyLimit::max(body_limit()));
@@ -1527,7 +1560,11 @@ async fn bridge_socket(socket: WebSocket, session_id: String, state: AppState) {
                 }));
             }
             Some("git.diff") => reply_with_diff(&state, &session_id, value).await,
-            _ => {
+            other => {
+                let value = if other == Some("tool.images") {
+                    let Some(stored) = bridge::store_tool_images(&state, &session_id, &value).await else { continue };
+                    stored
+                } else { value };
                 record_command_result(&state, &session_id, &value).await;
                 // Hold the log lock while publishing so seq order matches broadcast order.
                 let mut log = state.activity.write().await;

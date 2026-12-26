@@ -28,8 +28,9 @@ export class TranscriptScroll {
   scroll = () => {
     const view = this.view;
     if (!view) return;
-    // A scroll from the previous pin can arrive after the next streaming update.
-    if (this.following && view.scrollTop === this.pinnedTop) return;
+    // Only moving up leaves the end. The browser also scrolls down by itself when the composer
+    // grows, and a scroll from the previous pin can arrive after the next streaming update.
+    if (this.following && view.scrollTop >= this.pinnedTop) return;
     this.following = atBottom(view);
   };
 

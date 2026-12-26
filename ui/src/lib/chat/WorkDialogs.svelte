@@ -4,7 +4,8 @@
   import { elapsedTime } from '../format.ts';
   import { companion } from '../companion.svelte.ts';
   import type { SessionTask } from '../types.ts';
-  import { isActive, workState, outputPreview, taskLabels, taskIcons, type WorkItem } from './work.ts';
+  import { isActive, workPreview, workStatus, taskLabels, taskIcons, type WorkItem } from './work.ts';
+  import WorkDetail from './WorkDetail.svelte';
 
   let { items, active, tasks, completed, total }: { items: WorkItem[]; active: WorkItem[]; tasks: SessionTask[]; completed: number; total: number } = $props();
   const state = new WorkDialogsState();
@@ -23,27 +24,29 @@
 
 <dialog class="background-popup background-list" bind:this={state.backgroundDialog} aria-labelledby="background-title" onclose={state.closeBackground}>
   <header><h2 id="background-title">Background work</h2><button class="btn btn-ghost btn-icon" aria-label="Close background work" onclick={() => state.backgroundDialog?.close()}><Icon name="close" /></button></header>
-  <p>Shell jobs and agents from this session.{#if companion.connection !== 'online'} Showing the last report.{/if}</p>
+  <p>Shells and subagents Pi started in this session.{#if companion.connection !== 'online'} Showing the last report.{/if}</p>
   <div class="segmented" role="group" aria-label="Filter background work by status">
     <button aria-pressed={backgroundTab === 'active'} onclick={() => state.backgroundTab = 'active'}>Active {active.length}</button>
-    <button aria-pressed={backgroundTab === 'stopped'} onclick={() => state.backgroundTab = 'stopped'}>Stopped {stopped.length}</button>
+    <button aria-pressed={backgroundTab === 'stopped'} onclick={() => state.backgroundTab = 'stopped'}>Finished {stopped.length}</button>
   </div>
   <ul>
     {#each shown as item (item.kind + item.id)}
+      {@const status = workStatus(item)}
       <li><button class="job" onclick={() => state.openBackgroundDetail(item)} aria-haspopup="dialog">
-        <Icon name={item.icon} size={18} /><span><strong>{item.name}</strong><small>{item.kind} · {item.id} · {workState(item)}{#if isActive(item) && item.startedAt !== undefined} · {elapsedTime(item.startedAt, backgroundNow)} elapsed{/if}</small><span class="preview">{outputPreview(item.output) ?? 'No output reported yet'}</span></span>
+        <Icon name={item.icon} size={18} />
+        <span class="about">
+          <strong>{item.name}</strong>
+          <small class="facts"><b class={status.tone}>{status.label}</b>{#if isActive(item) && item.startedAt !== undefined}<span>{elapsedTime(item.startedAt, backgroundNow)}</span>{/if}{#if item.role}<span>{item.role}</span>{/if}</small>
+          <span class="preview" class:mono={item.kind === 'Shell'}>{workPreview(item) ?? 'No output yet'}</span>
+        </span>
+        <Icon name="chevron" size={14} />
       </button></li>
-    {:else}<li>No {backgroundTab} work reported.</li>{/each}
+    {:else}<li class="none">{#if backgroundTab === 'active'}Nothing is running right now.{:else}Nothing has finished yet.{/if}</li>{/each}
   </ul>
 </dialog>
 <dialog class="background-popup background-detail" bind:this={state.backgroundDetailDialog} aria-labelledby="background-detail-title" onclose={() => state.selected = undefined}>
   <header><h2 id="background-detail-title">{selectedBackgroundItem?.name ?? 'Task details'}</h2><button class="btn btn-ghost btn-icon" aria-label="Back to background work" onclick={() => state.backgroundDetailDialog?.close()}><Icon name="close" /></button></header>
-  {#if selectedBackgroundItem}
-    <p>{selectedBackgroundItem.kind} · {workState(selectedBackgroundItem)} · <code>{selectedBackgroundItem.id}</code></p>
-    <p>Started: {#if selectedBackgroundItem.startedAt !== undefined}{new Date(selectedBackgroundItem.startedAt).toLocaleString()}{:else}Unknown{/if}</p>
-    <h3>{#if selectedBackgroundItem.kind === 'Shell'}Shell output{:else}Agent report{/if}</h3>
-    {#if selectedBackgroundItem.output}<p>Latest reported snapshot · may be truncated</p><pre>{selectedBackgroundItem.output}</pre>
-    {:else}<p>Pi hasn’t reported output yet.</p>{/if}
+  {#if selectedBackgroundItem}<WorkDetail item={selectedBackgroundItem} now={backgroundNow} />
   {:else}<p>This task is no longer in the latest report.</p>{/if}
 </dialog>
 <dialog bind:this={state.taskDialog} aria-labelledby="tasks-title">
@@ -68,13 +71,19 @@
   header { display: flex; justify-content: space-between; align-items: center; }
   h2 { font-size: 1.1rem; margin: 0; }
   p, small, .preview { color: var(--text-2); font-size: .82rem; margin: 4px 0 10px; display: block; }
-  .preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); margin-bottom: 0; }
+  .about { min-width: 0; }
+  .about .facts { display: flex; gap: 10px; }
+  .about small, .preview { margin: 2px 0 0; }
+  .about strong, .preview { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mono { font-family: var(--mono); font-size: .76rem; }
+  b { font-weight: 650; } .active { color: var(--accent-text); } .ok { color: var(--ok); } .failed { color: var(--danger); }
+  .none { padding: 24px 12px; text-align: center; color: var(--text-2); }
   .task-list { overflow: auto; }
   ul, ol { display: grid; gap: 8px; list-style: none; padding: 0; font-size: .9rem; }
   .job, ol li { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--surface-2); color: inherit; }
-  .job { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 10px; text-align: left; width: 100%; }
+  .job { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 12px; text-align: left; width: 100%; border-radius: var(--clay-radius-sm); box-shadow: var(--clay-soft); }
   .job:hover { background: var(--surface-3); }
   .subtask { margin-left: 16px; }
   progress { width: 100%; accent-color: var(--accent); }
-  pre { white-space: pre-wrap; background: var(--code-bg); padding: 10px; font-size: .84rem; }
+  .background-detail { width: min(760px,94vw); }
 </style>

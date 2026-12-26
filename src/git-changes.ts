@@ -245,7 +245,7 @@ export async function readGitChanges(cwd: string, staged: boolean, requestedWork
   if (snapshot.stale) snapshot = await readSnapshot(git, request);
 
   const warnings: string[] = [];
-  if (scope) warnings.push('Only recorded session edits and applied Pi Jar subagent files are shown. Shell-only edits or delegates without an applied-file report may be missing; shared files can include other changes.');
+  if (scope) warnings.push('Files Pi edited in this session. Edits made through the shell may be missing, and a file can include other changes.');
   if (snapshot.stale) warnings.push('Files changed while this was loading. Refresh for a consistent view.');
   warnings.push(...snapshot.warnings);
   const listed = limitWorktrees(records, record.path, warnings);

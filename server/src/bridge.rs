@@ -1,6 +1,6 @@
 //! Companion bridge: lets a paired device use files and local web servers the agent mentions.
 //!
-//! Two capabilities, both gated by the Settings switch `bridgeEnabled` and by a prompt the
+//! Three capabilities, all gated by the Settings switch `bridgeEnabled` and by a prompt the
 //! person confirms in the UI:
 //!
 //! - **File fetch.** The agent mentions a path or `file://` link. After confirmation the daemon
@@ -14,6 +14,8 @@
 //!   loopback server. An iframe cannot send the device credential, so the token is the capability.
 //!   Proxied responses carry a `sandbox` Content-Security-Policy, so they run in an opaque origin
 //!   and cannot read the Companion app's storage, even when opened directly.
+//! - **Live view.** The same link can instead open the page in a real browser on this computer and
+//!   send its picture to the device (see live/mod.rs).
 //!
 //! Targets are limited to loopback hosts. This is not a general-purpose proxy.
 
@@ -84,6 +86,12 @@ const COPY_QUOTA: CopyQuota = CopyQuota { session_bytes: 512 * 1024 * 1024, sess
 #[path = "bridge_socket.rs"]
 mod socket;
 pub use socket::MAX_CONCURRENT_SOCKETS;
+#[path = "bridge_images.rs"]
+mod images;
+pub use images::store_tool_images;
+#[path = "live/mod.rs"]
+mod live;
+pub use live::{MAX_LIVE_VIEWS, live_local, live_remote, profiles_deleted as live_profiles_deleted};
 
 pub type BridgeClient = Client<HttpConnector, Body>;
 
@@ -871,6 +879,8 @@ pub async fn open_endpoint(state: &AppState, session_id: &str, url: &str, caller
         "path": format!("/bridge/{token}{}", target.path_and_query),
         "expiresAt": now + ENDPOINT_LEASE_SECS,
         "leaseSeconds": ENDPOINT_LEASE_SECS,
+        // Whether a browser on this computer can show the page live.
+        "live": live::find_browser().is_some(),
     }))
 }
 
@@ -942,14 +952,18 @@ async fn revoke_endpoint(state: &AppState, session_id: &str, path: &str, caller:
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn companion_ports() -> Vec<u16> {
+    [crate::local_addr(), crate::remote_addr()]
+        .into_iter()
+        .filter_map(|address| address.rsplit(':').next().and_then(|value| value.parse::<u16>().ok()))
+        .collect()
+}
+
 /// Companion's own listeners must never be bridged, whatever loopback name or port override
 /// reached them: the admin console has no credentials, so relaying to it would hand a paired
 /// device the local administrator's powers.
 fn refuse_companion_port(port: u16) -> ApiResult<()> {
-    let own_ports = [crate::local_addr(), crate::remote_addr()]
-        .into_iter()
-        .filter_map(|address| address.rsplit(':').next().and_then(|value| value.parse::<u16>().ok()));
-    if own_ports.into_iter().any(|own| own == port) {
+    if companion_ports().contains(&port) {
         return Err((StatusCode::FORBIDDEN, "Pi Companion's own address cannot be bridged.".into()));
     }
     Ok(())

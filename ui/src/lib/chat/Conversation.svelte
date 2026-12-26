@@ -3,12 +3,14 @@
   import { beforeNavigate } from '$app/navigation';
   import ArtifactPreview from '../ArtifactPreview.svelte';
   import BridgePreview from '../BridgePreview.svelte';
+  import ImageViewer from '../ImageViewer.svelte';
   import { isBridgeTarget } from '../artifact-preview.ts';
   import AskSheet from '../AskSheet.svelte';
   import TerminalPopup from '../TerminalPopup.svelte';
   import AutomatedSessionBadge from '../AutomatedSessionBadge.svelte';
   import Icon from '../Icon.svelte';
   import { companion } from '../companion.svelte.ts';
+  import { toasts } from '../toast.svelte.ts';
   import Changes from '../changes/Changes.svelte';
   import { Workspace } from './workspace.svelte.ts';
   import { Inspector } from './viewport.svelte.ts';
@@ -23,10 +25,19 @@
   const chat = new Workspace(untrack(() => id), inspector.transcript.follow);
   const layout = inspector.layout;
   const tab = $derived(chat.tab);
+  const sharePicture = $derived.by(() => {
+    if (chat.ended || chat.readOnly) return undefined;
+    return (picture: File) => { chat.upload([picture]); toasts.show('Picture attached to your message.'); };
+  });
   const covered = $derived(!inspector.split && tab !== 'activity');
+  const returnIcon = $derived.by(() => {
+    if (covered) return 'back';
+    return 'close';
+  });
   beforeNavigate(() => {
     chat.preview = null;
     chat.fileChange = null;
+    chat.images = null;
   });
 </script>
 
@@ -69,9 +80,8 @@
     {#if tab !== 'activity' && !chat.readOnly}
       <aside id="inspector" aria-labelledby="panel-title" class:overlay={covered}>
         <header>
-          <button class="btn btn-ghost" data-return onclick={() => inspector.show(chat, 'activity')}><Icon name="back" size={17} />Chat</button>
+          <button class="btn btn-icon control" data-return aria-label="Back to chat" title="Back to chat" onclick={() => inspector.show(chat, 'activity')}><Icon name={returnIcon} /></button>
           <h2 id="panel-title">{#if tab === 'files'}Shared files{:else}Changes{/if}</h2>
-          <button class="btn btn-icon btn-ghost" aria-label="Close inspector" onclick={() => inspector.show(chat, 'activity')}><Icon name="close" /></button>
         </header>
         {#if covered}
           {#if chat.reconnecting}
@@ -88,10 +98,11 @@
     {/if}
   </div>
   {#if isBridgeTarget(chat.preview)}
-    <BridgePreview target={chat.preview} onfile={file => chat.preview = { kind: 'file', sessionId: id, file }} onclose={() => chat.preview = null} />
+    <BridgePreview target={chat.preview} onshare={sharePicture} onfile={file => chat.open({ kind: 'file', sessionId: id, file })} onclose={() => chat.preview = null} />
   {:else if chat.preview}
     <ArtifactPreview target={chat.preview} onclose={() => chat.preview = null} />
   {/if}
+  {#if chat.images}<ImageViewer sessionId={id} set={chat.images} onclose={() => chat.images = null} />{/if}
   <FileChangeDialog detail={chat.fileChange} onclose={() => chat.fileChange = null} />
   {#if !chat.ended}
     <AskSheet sessionId={id} asks={chat.asks} bind:open={chat.askOpen} />
@@ -112,8 +123,10 @@
   .notice a { color: var(--accent-text); }
   .ask { flex: none; align-self: center; color: var(--accent-text); border-color: var(--accent-line); background: var(--accent-soft); margin-block: 3px; }
   aside.overlay { position: absolute; inset: 0; z-index: 5; }
-  aside header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding: 4px; }
-  h2 { font-size: .97rem; margin: 0; }
+  aside header { display: flex; align-items: center; gap: 12px; padding: 8px 10px; }
+  aside:not(.overlay) header { flex-direction: row-reverse; justify-content: space-between; padding-left: 18px; }
+  .control { flex: none; border-color: transparent; border-radius: var(--clay-radius-sm); }
+  h2 { font-size: 1.05rem; margin: 0; }
   .split { grid-template-columns: minmax(0,1fr) 39%; }
   .split.reviewing { grid-template-columns: minmax(0,1fr) 56%; }
   @media (min-width: 901px) { .workspace { padding: 12px 18px 16px; gap: 12px; } }

@@ -42,15 +42,17 @@ export function changesFixture(command, invoicePatch, updated) {
 }
 
 export async function checkChanges(page, shot, mobile, bridge) {
+  await page.locator('summary[aria-label="Session options"]').click();
   await page.getByRole('button', { name: 'Review changes', exact: true }).click();
   const review = page.getByRole('region', { name: 'Worktree review' });
-  const file = path => review.locator('[data-file]').filter({ hasText: path });
+  // The accessible name holds the full path; the row itself shows the name and folder apart.
+  const file = path => review.locator(`[data-file][title="${path}"]`);
   const patch = path => review.getByRole('region', { name: `Patch for ${path}`, exact: true });
   await file(second).waitFor();
   assert.equal(await file(first).count(), 2);
-  assert.match(await file(image).innerText(), /Binary.*Stats unknown/s);
-  assert.match(await file(partial).innerText(), /Truncated.*Stats unknown/s);
-  assert.match(await file('.env').innerText(), /Blocked.*Stats unknown/s);
+  assert.match(await file(image).innerText(), /Binary/);
+  assert.match(await file(partial).innerText(), /Truncated/);
+  assert.match(await file('.env').innerText(), /Blocked/);
   if (mobile) {
     await shot(page, 'changes');
     await file(second).click();
@@ -74,7 +76,7 @@ export async function checkChanges(page, shot, mobile, bridge) {
   assert.equal(await patch(large).locator('img').count(), 0);
   await patch(large).evaluate(el => { el.scrollTop = 900; });
   await review.getByRole('button', { name: 'Refresh changes' }).click();
-  await review.getByText(/Checked \d/).waitFor();
+  await review.getByText(/Updated \d/).waitFor();
   assert.equal(await patch(large).evaluate(el => el.scrollTop), 900);
   bridge.updated = true;
   bridge.send({ type: 'event', event: 'tool.end', payload: { toolName: 'edit', toolCallId: 'fixture-update', result: 'File updated' } });
@@ -92,9 +94,9 @@ export async function checkChanges(page, shot, mobile, bridge) {
   await review.getByRole('searchbox').fill('');
   await review.getByRole('button', { name: 'Committed', exact: false }).click();
   await patch('billing.md').waitFor();
-  await review.getByRole('button', { name: 'Agent history' }).click();
-  await patch('billing.md').waitFor();
+  await review.getByRole('button', { name: 'By Pi' }).click();
+  await patch(second).or(patch(first)).first().waitFor();
   await review.getByLabel('Worktree', { exact: true }).selectOption(sibling);
-  await review.getByText(/No matching changes/).waitFor();
-  assert.equal(await review.getByRole('button', { name: 'Agent history' }).getAttribute('aria-pressed'), 'true');
+  await review.getByText(/No uncommitted changes in files Pi edited/).waitFor();
+  assert.equal(await review.getByRole('button', { name: 'By Pi' }).getAttribute('aria-pressed'), 'true');
 }

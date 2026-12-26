@@ -8,6 +8,19 @@
   import SlashPicker from './SlashPicker.svelte';
 
   let { chat }: { chat: Workspace } = $props();
+  const nextMode = $derived.by(() => {
+    if (chat.mode === 'plan') return 'auto';
+    return 'plan';
+  });
+  const steerHint = $derived.by(() => {
+    if (chat.steer) return 'On: Pi reads your message during this turn';
+    return 'Off: Pi reads your message when this turn ends';
+  });
+  const placeholder = $derived.by(() => {
+    if (chat.session?.compacting) return 'Compacting the session…';
+    if (chat.reconnecting) return 'Reconnecting to Pi…';
+    return chat.action.placeholder;
+  });
 </script>
 
 {#if chat.ended}
@@ -34,23 +47,21 @@
         oninput={() => chat.resetSlash()} onkeydown={event => chat.key(event)}
         aria-controls={chat.suggestions} aria-activedescendant={chat.option}
         title="Enter sends on desktop; Shift+Enter adds a line. On touch keyboards, Enter adds a line."
-        placeholder={chat.action.placeholder}></textarea>
+        placeholder={placeholder}></textarea>
     </div>
     <div class="bar">
       <button type="button" class="btn btn-ghost btn-icon" aria-label="Attach files" title="Attach files" disabled={chat.reconnecting || chat.uploads.busy || chat.uploads.blocked} onclick={() => chat.uploads.picker?.click()}><Icon name="attach" size={20} /></button>
       <button type="button" class="btn btn-ghost btn-icon slash" title="Browse Pi commands" aria-label="Browse Pi slash commands" disabled={!chat.canBrowse} onclick={() => chat.browse()}>/</button>
-      <div class="segmented" role="group" aria-label="Message mode">
-        <button type="button" aria-pressed={chat.mode === 'auto'} title="Send a normal prompt; does not change Pi permissions" onclick={() => chat.mode = 'auto'}>Auto</button>
-        <button type="button" aria-pressed={chat.mode === 'plan'} title="Run /plan; leave the message empty to use the current conversation" onclick={() => chat.mode = 'plan'}>Plan</button>
-      </div>
+      <button type="button" class="btn btn-ghost plan" aria-pressed={chat.mode === 'plan'} title="Ask Pi for a plan first; leave the message empty to plan from the conversation" onclick={() => chat.mode = nextMode}><Icon name="plan" size={16} />Plan</button>
       {#if chat.active && chat.mode === 'auto'}
-        <button type="button" class="delivery" aria-pressed={chat.steer} aria-label="Steer current turn instead of queueing a follow-up" title="Toggle between queueing a follow-up and steering the current turn" onclick={() => chat.steer = !chat.steer}>
-          {#if chat.steer}Steer{:else}Queue{/if}<Icon name="chevron" size={12} />
-        </button>
+        <button type="button" class="btn btn-ghost plan" aria-pressed={chat.steer} aria-label="Steer the current turn" title={steerHint} onclick={() => chat.steer = !chat.steer}><Icon name="lightning" size={16} />Steer</button>
       {/if}
       <span class="command">
         {#if chat.chosen && !chat.matches.length}<code title={chat.chosen.description}>/{chat.chosen.name}</code>{/if}
       </span>
+      {#if chat.active}
+        <button type="button" class="btn btn-icon stop" aria-label="Stop Pi" aria-busy={chat.stopping} title="Stop the current turn" onclick={() => chat.stop()}><Icon name="stop" size={18} /></button>
+      {/if}
       <button class="btn btn-primary btn-icon send" title={chat.action.label} aria-label={chat.action.label} aria-busy={chat.submitting} disabled={chat.disabled}>
         <Icon name="send" size={18} />
       </button>
@@ -71,16 +82,16 @@
   .ended-pending :global(.pending) { max-height: none; margin: 0; }
   .extras { max-height: min(24cqh, 178px); }
   .extras :global(.pending) { max-height: none; }
-  .editor, .bar, .delivery { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .editor, .bar { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .editor { position: relative; }
   textarea { flex: 1; min-width: 0; resize: none; min-height: 44px; max-height: clamp(44px,21cqh,180px); border: 0; background: transparent; color: var(--text); padding: 10px; font: 16px/1.45 var(--font); }
   textarea::placeholder { color: var(--text-2); }
   .bar > .btn { flex: none; }
   .slash { font-size: 1.2rem; }
-  .segmented { flex: none; padding: 0; border: 0; background: transparent; box-shadow: none; }
-  .delivery, .segmented button { justify-content: center; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; color: var(--text-2); font-size: .82rem; }
-  .segmented button[aria-pressed=true] { background: var(--surface-3); color: var(--text); font-weight: 700; box-shadow: var(--clay-pressed); }
-  .delivery[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); box-shadow: var(--clay-pressed); }
+  .stop { border-radius: 50%; border-color: transparent; background: var(--danger-soft); color: var(--danger); }
+  .stop:hover { border-color: var(--danger); background: var(--danger-soft); }
+  .plan { padding-inline: 12px; border-radius: 999px; font-size: .85rem; }
+  .plan[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); box-shadow: var(--clay-pressed); }
   .command { flex: 1; min-width: 0; }
   code { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--accent-text); font-size: .78rem; }
   .send { border-radius: 50%; }
@@ -88,9 +99,11 @@
     form { width: calc(100% - 20px); margin: 4px auto 10px; padding: 4px 6px 6px; }
     .ended-pending { width: calc(100% - 20px); }
     code { display: none; }
-    .segmented { gap: 0; }
-    .delivery, .segmented button { padding: 0 4px; }
     .bar { gap: 1px; }
+    .plan { padding-inline: 8px; gap: 4px; }
+  }
+  @container (width < 372px) {
+    .plan :global(.icon) { display: none; }
   }
   @container (width < 340px) {
     form { width: calc(100% - 8px); padding-inline: 4px; }

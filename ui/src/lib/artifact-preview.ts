@@ -19,6 +19,8 @@ export function isBridgeTarget(target: PreviewTarget | null | undefined): target
 
 export type FilePreviewKind = 'html' | 'image' | 'text';
 export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
+/** Screenshots and photos are often larger than text worth reading here. */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 const LOCAL_SUFFIXES = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'test', 'invalid', 'example', 'onion'];
 const RASTER_TYPES = new Map([
@@ -137,8 +139,9 @@ export function imagePreviewMime(file: Pick<TempFile, 'name'>): string | undefin
 
 /** Filename and declared MIME must agree; an SVG is source text, never an image document. */
 export function filePreviewKind(file: Pick<TempFile, 'name' | 'mime' | 'size'>): FilePreviewKind | undefined {
-  if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > MAX_PREVIEW_BYTES) return undefined;
+  if (!Number.isSafeInteger(file.size) || file.size < 0) return undefined;
   const suffix = extension(file.name);
+  if (file.size > MAX_PREVIEW_BYTES && !imagePreviewMime(file)) return undefined;
   const mime = normalizedMime(file);
   const unspecified = !mime || mime === 'application/octet-stream';
   if (suffix === 'html' || suffix === 'htm') {
@@ -147,6 +150,7 @@ export function filePreviewKind(file: Pick<TempFile, 'name' | 'mime' | 'size'>):
   }
   const imageMime = imagePreviewMime(file);
   if (imageMime) {
+    if (file.size > MAX_IMAGE_BYTES) return undefined;
     if (unspecified || mime === imageMime) return 'image';
     return undefined;
   }

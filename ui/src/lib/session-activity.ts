@@ -1,4 +1,5 @@
 import type { ActivityEntry } from './activity.ts';
+import { isShellTool } from './shell-activity.ts';
 
 export function isFileChange(entry: ActivityEntry): boolean {
   return entry.kind === 'tool' && /^(edit|write)$/i.test(entry.title);
@@ -7,9 +8,16 @@ export function isFileChange(entry: ActivityEntry): boolean {
 export type ActivityRow = { entry: ActivityEntry; index: number; children: ActivityRow[] };
 export type ActivityGroup = { id: ActivityEntry['id']; routine: boolean; rows: ActivityRow[] };
 
+/** Turn boundaries that the status dot and the replies already show. */
+const TURN_MARKERS = new Set(['Pi started working', 'Pi run ended', 'Pi finished and is waiting']);
+
+/** Results of something a person did, so they are never folded away. */
+const MILESTONES = new Set(['Pi stopped and is waiting', 'Session reloaded']);
+
 function isRoutine(row: ActivityRow): boolean {
   const { entry, children } = row;
-  if (entry.kind === 'lifecycle') return true;
+  if (entry.kind === 'lifecycle' && MILESTONES.has(entry.title)) return false;
+  if (entry.kind === 'lifecycle' || entry.kind === 'thinking') return true;
   if (entry.kind !== 'tool' || entry.status !== 'ok' || isFileChange(entry)) return false;
   return children.every(isRoutine);
 }
@@ -29,15 +37,50 @@ function nestRows(feed: readonly ActivityEntry[]) {
   });
 }
 
-export function groupActivity(feed: readonly ActivityEntry[]) {
+/** `live`: Pi is working, so a thought at the end of the feed is still being written. */
+export function groupActivity(feed: readonly ActivityEntry[], live = false) {
   const groups: ActivityGroup[] = [];
   for (const row of nestRows(feed)) {
-    const routine = isRoutine(row);
+    if (row.entry.kind === 'lifecycle' && TURN_MARKERS.has(row.entry.title)) continue;
+    const writing = live && row.entry.kind === 'thinking' && row.index === feed.length - 1;
+    const routine = !writing && isRoutine(row);
     const previous = groups.at(-1);
     if (routine && previous?.routine) previous.rows.push(row);
     else groups.push({ id: row.entry.id, routine, rows: [row] });
   }
   return groups;
+}
+
+/** Every picture tools returned in these rows, oldest first, including calls a script made. */
+export function groupImages(rows: readonly ActivityRow[]): { id: string; name: string }[] {
+  return rows.flatMap(row => [...(row.entry.images ?? []), ...groupImages(row.children)]);
+}
+
+function counted(count: number, one: string, many: string) {
+  if (count === 1) return one;
+  return many.replace('#', String(count));
+}
+
+/** What a collapsed group did, such as "Thought, read 3 files, ran a command". */
+export function activityLabel(rows: readonly ActivityRow[]) {
+  let thoughts = 0, reads = 0, searches = 0, commands = 0, others = 0;
+  for (const { entry } of rows) {
+    if (entry.kind === 'thinking') thoughts++;
+    if (entry.kind !== 'tool') continue;
+    if (isShellTool(entry.title)) commands++;
+    else if (/^read$/i.test(entry.title)) reads++;
+    else if (/^(grep|find|ls|glob)$/i.test(entry.title)) searches++;
+    else others++;
+  }
+  const parts: string[] = [];
+  if (thoughts) parts.push('thought');
+  if (reads) parts.push(counted(reads, 'read a file', 'read # files'));
+  if (searches) parts.push('searched');
+  if (commands) parts.push(counted(commands, 'ran a command', 'ran # commands'));
+  if (others) parts.push(counted(others, 'used a tool', 'used # tools'));
+  if (!parts.length) return rows.at(-1)?.entry.title ?? '';
+  const label = parts.join(', ');
+  return label[0].toUpperCase() + label.slice(1);
 }
 
 export function durationLabel(milliseconds: number | undefined) {

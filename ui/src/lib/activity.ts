@@ -11,6 +11,8 @@ export type ActivityEntry = {
   /** The tool call that made this one, for calls made by a script. */
   parentToolCallId?: string;
   durationMs?: number;
+  /** Pictures the tool returned, stored as shared session files. */
+  images?: { id: string; name: string }[];
   /** Latest partial output while running. */
   progress?: string;
   at: number;
@@ -151,6 +153,12 @@ function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
         if (current.status !== 'running' || typeof payload.text !== 'string') return current;
         return { ...current, progress: payload.text };
       });
+    case 'tool.images':
+      return updateTool(entries, payload.toolCallId, current => {
+        const images = (Array.isArray(payload.images) ? payload.images : []).filter((image: any) => typeof image?.id === 'string' && typeof image.name === 'string');
+        if (!images.length) return current;
+        return { ...current, images };
+      });
     case 'tool.end':
       return endTool(entries, payload);
     case 'command.notice':
@@ -177,6 +185,8 @@ function reduce(entries: ActivityEntry[], message: any): ActivityEntry[] {
       return cap([...entries, entry('lifecycle', 'Pi finished and is waiting')]);
     case 'session.start':
       return cap([...entries, entry('lifecycle', 'Session started', String(payload.cwd ?? ''))]);
+    case 'session.reloaded':
+      return cap([...entries, entry('lifecycle', 'Session reloaded')]);
     case 'session.shutdown':
       return cap([...entries, entry('lifecycle', 'Session ended')]);
     default:

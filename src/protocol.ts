@@ -60,7 +60,13 @@ export type SessionTelemetry = {
 
 export type TerminalPopup = { id: string; lines: string[]; width: number };
 
-export type BackgroundWorkItem = { id: string; name: string; state?: string; startedAt?: number; output?: string };
+export type BackgroundWorkItem = {
+  id: string; name: string; state?: string; startedAt?: number; endedAt?: number; output?: string;
+  /** Shell jobs. */
+  exitCode?: number;
+  /** Subagents: what they are, what they do right now, how they failed and the files they edited. */
+  role?: string; model?: string; activity?: string; error?: string; changed?: string[];
+};
 export type BackgroundWork = { shells: BackgroundWorkItem[]; agents: BackgroundWorkItem[] };
 
 export type SessionTask = { id: string; title: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string; details?: string; parentId?: string };
@@ -148,6 +154,7 @@ export type BrowserCommand =
   | { type: "steer"; text: string }
   | { type: "abort" }
   | { type: "compact"; instructions?: string }
+  | { type: "reload" }
   | { type: "model_select"; modelId: string }
   | { type: "effort_select"; level: ThinkingLevel }
   | { type: "quota_refresh"; requestId: string }
@@ -156,12 +163,16 @@ export type BrowserCommand =
   | { type: "ask_answer"; requestId: string; answers: AskAnswers }
   | { type: "ask_cancel"; requestId: string };
 
+export type ToolImage = { name: string; mime: string; data: string };
+
 export type BridgeMessage =
   | { type: "register"; session: SessionSnapshot }
   | { type: "session.update"; session: Partial<SessionSnapshot> }
   | { type: "event"; event: string; payload: unknown }
   | ({ type: "git.diff"; staged: boolean; diff: string; error?: string; requestId?: string } & Partial<Omit<GitChanges, 'diff'>>)
   | { type: "file.delete"; requestId: string; fileId: string }
+  /** The daemon stores these as session files; only their ids reach the activity feed. */
+  | { type: "tool.images"; toolCallId: string; images: ToolImage[] }
   | { type: "error"; message: string };
 
 export type ServerMessage =

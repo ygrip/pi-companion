@@ -1,10 +1,37 @@
-import type { BackgroundWork } from './protocol.js';
+import type { BackgroundWork, BackgroundWorkItem } from './protocol.js';
 
 const MAX_OUTPUT_LENGTH = 12_000;
-type Item = { id: string; name: string; state: string; startedAt?: number; output?: string };
+const MAX_CHANGED_FILES = 50;
+type Item = BackgroundWorkItem & { state: string };
 type OutputRequest = { kind: 'start' } | { kind: 'shell' | 'agent'; id: string; append: boolean };
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+const boundedText = (value: unknown, max: number) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
+const timestamp = (value: unknown) => {
+  let time = NaN;
+  if (typeof value === 'string') time = Date.parse(value);
+  else if (typeof value === 'number') time = value < 1e12 ? value * 1000 : value;
+  return Number.isFinite(time) && time > 0 ? time : undefined;
+};
+
+/** Facts a report states about the work itself, bounded. Absent ones are left out. */
+function reportedFacts(value: Record<string, unknown>): Partial<Item> {
+  const facts: Partial<Item> = {};
+  if (typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)) facts.exitCode = value.exitCode;
+  const endedAt = timestamp(value.endedAt);
+  if (endedAt !== undefined) facts.endedAt = endedAt;
+  for (const [key, max] of [['role', 40], ['model', 80], ['activity', 160], ['error', 300]] as const) {
+    const text = boundedText(value[key], max);
+    if (text) facts[key] = text;
+  }
+  const changed = Array.isArray(value.filesEdited) ? value.filesEdited : value.changed;
+  if (Array.isArray(changed)) {
+    const paths = changed.filter((path): path is string => typeof path === 'string' && path.length > 0 && path.length <= 1024);
+    if (paths.length) facts.changed = paths.slice(0, MAX_CHANGED_FILES);
+  }
+  return facts;
+}
 
 /** Observe structured Jar results, never infer process liveness from transcript text. */
 export class BackgroundWorkTracker {
@@ -51,7 +78,8 @@ export class BackgroundWorkTracker {
     }
     if (request.kind === 'agent') {
       const agent = this.agents.get(request.id);
-      if (agent) agent.output = text.slice(-MAX_OUTPUT_LENGTH);
+      // A report opens with its facts and conclusion, so keep its start; a log matters at its end.
+      if (agent) agent.output = text.slice(0, MAX_OUTPUT_LENGTH);
       return;
     }
     const shell = this.shells.get(request.id);
@@ -151,22 +179,33 @@ export class BackgroundWorkTracker {
     if (typeof id !== 'string' || typeof value[field] !== 'string') return;
     const previous = items.get(id);
     const state = value[field] as string;
-    const reported = typeof value.startedAt === 'string' ? Date.parse(value.startedAt)
-      : typeof value.startedAt === 'number' ? (value.startedAt < 1e12 ? value.startedAt * 1000 : value.startedAt) : NaN;
+    const reported = timestamp(value.startedAt);
     // Without a source timestamp, measure from the first active report, not popup opening.
     const activeStates = ['running', 'working', 'queued'];
     let startedAt = previous?.startedAt;
-    if (Number.isFinite(reported) && reported > 0) {
+    if (reported !== undefined) {
       startedAt = reported;
     } else if (activeStates.includes(state) && (!previous || !activeStates.includes(previous.state))) {
       startedAt = this.now();
     }
     const output = this.readOutput(value) ?? previous?.output;
+    const active = activeStates.includes(state);
     const item: Item = {
+      ...previous,
+      ...reportedFacts(value),
       id,
       name: typeof value.name === 'string' ? value.name.slice(0, 120) : previous?.name ?? id,
       state
     };
+    if (active) {
+      // A resumed task has no outcome yet.
+      delete item.endedAt;
+      delete item.exitCode;
+      delete item.error;
+    } else {
+      delete item.activity;
+      if (previous && activeStates.includes(previous.state)) item.endedAt ??= this.now();
+    }
     if (startedAt !== undefined) item.startedAt = startedAt;
     if (output !== undefined) item.output = output.slice(-MAX_OUTPUT_LENGTH);
     items.set(id, item);

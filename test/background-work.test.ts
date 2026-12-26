@@ -20,7 +20,7 @@ test('background shells use complete job snapshots and completion notifications'
   tracker.ingest('pi-jar.shell', { events: [{ id: 's1', name: 'server', kind: 'exit', status: 'failed' }] });
   assert.equal(tracker.snapshot().shells.find(item => item.id === 's1')?.state, 'failed');
   tracker.ingest('jar_shell', { jobs: [] });
-  assert.deepEqual(tracker.snapshot().shells.find(item => item.id === 's1'), { id: 's1', name: 'server', state: 'failed', startedAt });
+  assert.deepEqual(tracker.snapshot().shells.find(item => item.id === 's1'), { id: 's1', name: 'server', state: 'failed', startedAt, endedAt: startedAt });
 });
 
 test('background output is limited to explicit text fields and bounded before transport', () => {
@@ -95,7 +95,7 @@ test('subagent completion summaries map from the custom message by tracked agent
     messageContent: 'agent-1 · reviewer · idle\nsummary: Review passed.\nchanged: ui/src/lib/diff.ts\n\nfooter: 1 agent completed'
   });
   assert.deepEqual(tracker.snapshot().agents[0], {
-    id: 'agent-1', name: 'reviewer', state: 'idle', startedAt,
+    id: 'agent-1', name: 'reviewer', state: 'idle', startedAt, endedAt: startedAt,
     output: 'Review passed.\nchanged: ui/src/lib/diff.ts'
   });
 });
@@ -107,7 +107,7 @@ test('subagents are merged across batches and settle, resume, pause and stop ind
   assert.equal(tracker.snapshot().agents.length, 2);
   tracker.ingest('pi-jar.subagent', { events: [{ key: 'delegate-a-0', turn: 1 }] });
   assert.deepEqual(tracker.snapshot().agents, [
-    { id: 'delegate-a-0', name: 'scout', state: 'idle', startedAt },
+    { id: 'delegate-a-0', name: 'scout', state: 'idle', startedAt, endedAt: startedAt },
     { id: 'delegate-b-0', name: 'reviewer', state: 'queued', startedAt }
   ]);
   tracker.ingest('jar_subagent', { key: 'delegate-a-0', action: 'resume', status: 'accepted' });
@@ -158,4 +158,30 @@ test('elapsed labels cover seconds, minutes, hours, days and missing legacy time
   assert.equal(elapsedTime(startedAt, startedAt - 1000), '0s');
   assert.equal(elapsedTime(undefined, startedAt), 'Time unavailable');
   assert.equal(elapsedTime(NaN, startedAt), 'Time unavailable');
+});
+
+test('finished work keeps its exit code, duration and edited files; resumed work drops the old outcome', () => {
+  let now = startedAt;
+  const tracker = new BackgroundWorkTracker(() => now);
+  tracker.ingest('jar_shell', { jobs: [{ id: 's1', name: 'tests', status: 'running', exitCode: null }] });
+  now += 5_000;
+  tracker.ingest('jar_shell', { jobs: [{ id: 's1', name: 'tests', status: 'exited', exitCode: 2 }] });
+  assert.deepEqual(tracker.snapshot().shells[0], { id: 's1', name: 'tests', state: 'exited', startedAt, endedAt: startedAt + 5_000, exitCode: 2 });
+  tracker.ingest('jar_delegate', { runs: [{ key: 'a1', name: 'worker', state: 'working', role: 'worker', model: 'gpt-6', activity: 'Editing auth.ts', filesEdited: [] }] });
+  assert.equal(tracker.snapshot().agents[0].activity, 'Editing auth.ts');
+  tracker.ingest('jar_delegate', { runs: [{ key: 'a1', name: 'worker', state: 'failed', error: 'Model overloaded', filesEdited: ['src/auth.ts', 7] }] });
+  const failed = tracker.snapshot().agents[0];
+  assert.deepEqual([failed.role, failed.model, failed.activity, failed.error, failed.changed], ['worker', 'gpt-6', undefined, 'Model overloaded', ['src/auth.ts']]);
+  tracker.ingest('jar_subagent', { key: 'a1', action: 'resume', status: 'accepted' });
+  assert.equal(tracker.snapshot().agents[0].error, undefined);
+  assert.equal(tracker.snapshot().agents[0].endedAt, undefined);
+});
+
+test('a long agent report keeps its start, where the facts are', () => {
+  const tracker = new BackgroundWorkTracker(() => startedAt);
+  tracker.ingest('jar_delegate', { runs: [{ key: 'a1', state: 'working' }] });
+  tracker.beginOutputRequest('c1', 'jar_subagent', { action: 'report', agent: 'a1' });
+  tracker.finishOutputRequest('c1', { content: [{ type: 'text', text: '## [0] a1' + 'x'.repeat(20_000) }] }, false);
+  assert.equal(tracker.snapshot().agents[0].output?.length, 12_000);
+  assert.ok(tracker.snapshot().agents[0].output?.startsWith('## [0] a1'));
 });

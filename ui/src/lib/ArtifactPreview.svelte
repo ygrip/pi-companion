@@ -2,7 +2,7 @@
   import Icon from './Icon.svelte';
   import { companion } from './companion.svelte.ts';
   import { errorMessage } from './toast.svelte.ts';
-  import { blocksEmbedding, filePreviewKind, htmlSnapshot, imagePreviewMime, MAX_PREVIEW_BYTES, previewLink, type FilePreviewKind, type PreviewTarget } from './artifact-preview.ts';
+  import { blocksEmbedding, filePreviewKind, htmlSnapshot, imagePreviewMime, MAX_IMAGE_BYTES, MAX_PREVIEW_BYTES, previewLink, type FilePreviewKind, type PreviewTarget } from './artifact-preview.ts';
 
   let { target, onclose }: { target: PreviewTarget; onclose: () => void } = $props();
   let dialog = $state<HTMLDialogElement | null>(null);
@@ -68,8 +68,9 @@
           const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/files/' + encodeURIComponent(selectedFile.id);
           const blob = await companion.request<Blob>(path, { signal: controller.signal }, 60_000, 'blob');
           if (controller.signal.aborted) return;
-          if (blob.size > MAX_PREVIEW_BYTES) throw new Error('This file exceeds the 2 MiB preview limit. Download the original instead.');
+          if (kind !== 'image' && blob.size > MAX_PREVIEW_BYTES) throw new Error('This file exceeds the 2 MiB preview limit. Download the original instead.');
           if (kind === 'image') {
+            if (blob.size > MAX_IMAGE_BYTES) throw new Error('This image exceeds the 20 MiB preview limit. Download the original instead.');
             const image = new Blob([blob], { type: imagePreviewMime(selectedFile) });
             objectUrl = URL.createObjectURL(image);
             imageUrl = objectUrl;
@@ -163,7 +164,7 @@
     {:else if fileKind === 'text'}
       <pre class="preview-text">{content}</pre>
     {:else}
-      <div class="preview-message"><Icon name="file" size={28} /><h3>Download to view this file</h3><p>In-app previews support standalone HTML, plain-text formats, and raster images up to 2 MiB. PDFs and other binary files remain downloads.</p></div>
+      <div class="preview-message"><Icon name="file" size={28} /><h3>Download to view this file</h3><p>In-app previews support standalone HTML, plain-text formats up to 2 MiB, and raster images up to 20 MiB. PDFs and other binary files remain downloads.</p></div>
     {/if}
   </div>
   <footer class="preview-footer">

@@ -1,6 +1,6 @@
 {
   "name": "@yunazgr/pi-companion",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Local-first remote control for Pi sessions: live activity feed, steering, git diff, file drop and phone pairing from a single Rust daemon.",
   "keywords": [
     "pi-package",
@@ -52,7 +52,8 @@
     "test:server": "cargo test --manifest-path server/Cargo.toml",
     "test:pi-matrix": "node tools/test-pi-matrix.mjs",
     "test:smoke": "npm run ui:build && cargo build --manifest-path server/Cargo.toml --locked && node tools/smoke-automations.mjs",
-    "test:previews": "npm run ui:build && cargo build --manifest-path server/Cargo.toml --locked && node tools/smoke-previews.mjs"
+    "test:previews": "npm run ui:build && cargo build --manifest-path server/Cargo.toml --locked && node tools/smoke-previews.mjs",
+    "test:live": "npm run ui:build && cargo build --manifest-path server/Cargo.toml --locked && node tools/smoke-live-view.mjs"
   },
   "pi": {
     "extensions": [

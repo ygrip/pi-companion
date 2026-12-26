@@ -43,9 +43,9 @@ test('labels are one human line describing the command, never the raw script', (
   assert.ok(shellSummary('x'.repeat(500)).length <= 90);
 });
 test('session feed separates user messages and hides raw shell scripts behind a summary', () => {
-  const source = ['Transcript.svelte', 'Tool.svelte', 'SessionHeader.svelte', 'WorkDialogs.svelte', 'work-dialogs.svelte.ts']
+  const source = ['Transcript.svelte', 'Tool.svelte', 'SessionHeader.svelte', 'WorkDialogs.svelte', 'WorkDetail.svelte', 'work-dialogs.svelte.ts']
     .map(name => readFileSync(new URL(`../ui/src/lib/chat/${name}`, import.meta.url), 'utf8')).join('\n');
-  assert.match(source, /class="speaker">You/);
+  assert.match(source, /class="speaker">You\{#if tag\}<span class="tag">\{tag\}<\/span>/);
   assert.match(source, /class="user-message"/);
   assert.match(source, /\.line\.user\s*\{[^}]*margin: 14px 0 14px auto;[^}]*background: var\(--accent-soft\)/s);
   assert.doesNotMatch(source, /<details class="shell-script">/);
@@ -67,7 +67,8 @@ test('session feed separates user messages and hides raw shell scripts behind a 
   assert.match(source, /onclick=\{\(\) => state\.openBackgroundDetail\(item\)\}/);
   assert.match(source, /<dialog class="background-popup background-detail"[^>]*aria-labelledby="background-detail-title"/);
   assert.match(source, /backgroundDetailDialog\?\.showModal\(\)/);
-  assert.match(source, /<pre>\{selectedBackgroundItem\.output\}<\/pre>/);
+  assert.match(source, /<TerminalOutput text=\{item\.output\} label="Shell output"/);
+  assert.match(source, /\{@html renderOutputMarkdown\(report\.body\)\}/, 'an agent report is Markdown, with raw HTML and images escaped');
   assert.doesNotMatch(source, /ended \? \[\] : session\?\.backgroundWork/);
   assert.match(source, /aria-labelledby="tasks-title"/);
   assert.match(source, /\.task-list\s*\{[^}]*overflow: auto/s);

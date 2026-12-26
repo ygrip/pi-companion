@@ -31,15 +31,59 @@ async function layout(page) {
   assert.deepEqual(problems, [], JSON.stringify(page.viewportSize()));
 }
 
+const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+/** Pictures of one turn open together, and background work reads as output and reports. */
+export async function checkImagesAndWork(browser, open, bridge, base, session) {
+  const work = {
+    shells: [{ id: 's1', name: 'unit tests', state: 'exited', exitCode: 1, output: '\u001b[31mFAIL\u001b[0m cart.test.ts' }],
+    agents: [{ id: 'a1', name: 'reviewer', state: 'idle', output: '## [0] reviewer (reviewer) — idle\n- took 4s\n\n**Fixed** the total.' }]
+  };
+  const demo = await bridge({ ...session, id: 'demo-images', backgroundWork: work }, [['user.message', { title: 'You', text: 'Compare these' }]]);
+  for (const id of ['one', 'two', 'three']) {
+    demo.send({ type: 'event', event: 'tool.start', payload: { toolName: 'browser.screenshot', toolCallId: id } });
+    demo.send({ type: 'tool.images', toolCallId: id, images: [{ name: `${id}.png`, mime: 'image/png', data: pixel }] });
+    demo.send({ type: 'event', event: 'tool.end', payload: { toolName: 'browser.screenshot', toolCallId: id, result: 'OK' } });
+  }
+  const { page, context } = await open(browser, { width: 390, height: 844, theme: 'light' });
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(base + '/sessions/demo-images');
+    await page.getByRole('group', { name: '3 images' }).locator('img').nth(2).waitFor();
+    const opener = page.getByRole('button', { name: 'Preview two.png' });
+    await opener.click();
+    const viewer = page.getByRole('dialog', { name: 'Image preview' });
+    await viewer.getByText('2 of 3').waitFor();
+    await page.keyboard.press('ArrowRight');
+    await viewer.getByText('3 of 3').waitFor();
+    await viewer.getByRole('button', { name: 'Image 1: one.png' }).click();
+    await viewer.getByText('1 of 3').waitFor();
+    await page.keyboard.press('Escape');
+    await viewer.waitFor({ state: 'detached' });
+    assert.ok(await opener.evaluate(node => node === document.activeElement), 'closing returns to the picture');
+    await page.locator('summary[aria-label="Session options"]').click();
+    await page.getByRole('button', { name: /Background work/ }).click();
+    await page.getByRole('button', { name: 'Finished 2' }).click();
+    await page.getByRole('button', { name: /unit tests/ }).click();
+    assert.equal(await page.getByRole('region', { name: 'Shell output' }).innerText(), 'FAIL cart.test.ts');
+    await page.getByText('Failed · exit 1').last().waitFor();
+    await page.getByRole('button', { name: 'Back to background work' }).click();
+    await page.getByRole('button', { name: /reviewer/ }).click();
+    await page.locator('.report strong').getByText('Fixed').waitFor();
+  } finally { await context.close(); }
+  demo.ws.close();
+}
+
 async function panels(page, split) {
   const feed = page.locator('.feed');
   const prompt = page.locator('#prompt');
   await feed.evaluate(node => node.scrollTop = 450);
   await page.getByRole('button', { name: 'Jump to latest' }).waitFor();
   for (const name of ['Shared files', 'Review changes']) {
-    const trigger = page.getByRole('button', { name, exact: true });
+    const trigger = page.locator('summary[aria-label="Session options"]');
     const before = await feed.evaluate(node => node.scrollTop);
     await trigger.press('Enter');
+    await page.getByRole('button', { name, exact: true }).click();
     await page.locator('#inspector').waitFor();
     assert.equal(await page.locator('.conversation').evaluate(node => node.inert), !split);
     await page.keyboard.press('Escape');

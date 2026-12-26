@@ -75,7 +75,8 @@ export async function createPiHarness(options: { extensions?: Array<(pi: any) =>
     cwd: directory, agentDir: directory, resourceLoader, settingsManager,
     sessionManager: SessionManager.inMemory(directory)
   });
-  await session.bindExtensions({});
+  // Hosts supply the session controls that command handlers use; Pi's own modes do the same.
+  await session.bindExtensions({ commandContextActions: { reload: () => session.reload() } as any });
   // Older releases expose the registry on the session, newer ones only to extensions.
   await session.setModel(session.extensionRunner.createContext().modelRegistry.find('companion-faux', 'faux-1')!);
 

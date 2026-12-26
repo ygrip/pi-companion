@@ -6,7 +6,9 @@ Lightweight, local-first remote control for Pi sessions.
 
 **[Watch the 2-minute narrated walkthrough](docs/pi-companion-promo.mp4)**: a real Pi session shared with `/remote-control`, a phone paired from the dashboard, Pi's questions answered from the phone, and an automation created, triggered and reviewed. It is recorded from the actual terminal and UI and composed in code in [`tools/promo-video`](tools/promo-video).
 
-**New in 0.4.0:** the companion is now a bridge to the computer running Pi. Links and inline `code` the agent writes can open **localhost servers** (`http://localhost:3000`) in a sandboxed frame relayed by the daemon, and **files** the agent mentions (paths, `file://` links) can be fetched, previewed or downloaded on the device. Every open or fetch asks first; files are limited to the session's working directory and its Companion temp folders; files that look like credentials are skipped (best effort). Turn the whole bridge off in **Settings → Bridge**. See [Companion bridge](#companion-bridge).
+**New in 0.6.0:** a calmer session page. While Pi works, the composer has a **Steer** toggle and a **Stop** button; **Compact session** and **Reload session** run Pi's own operations from the ⋯ menu, next to Changes and Files. Images Pi takes, reads or mentions appear in the conversation and open in a full-screen viewer you can swipe through. A localhost page opens as a **live view**: a browser on the computer running Pi shows it, and you tap, scroll and type from your phone. Background work shows shell output as a terminal and subagent reports as formatted text.
+
+**0.4.0:** the companion is now a bridge to the computer running Pi. Links and inline `code` the agent writes can open **localhost servers** (`http://localhost:3000`) in a sandboxed frame relayed by the daemon, and **files** the agent mentions (paths, `file://` links) can be fetched, previewed or downloaded on the device. Every open or fetch asks first; files are limited to the session's working directory and its Companion temp folders; files that look like credentials are skipped (best effort). Turn the whole bridge off in **Settings → Bridge**. See [Companion bridge](#companion-bridge).
 
 **0.3.14:** Pi 1.4.0 compatibility hardening keeps sessions active through startup and automatic retries, safely queues remote prompts during busy runs, and prevents cancelled or truncated automation responses from being reported as successful. Regression coverage now includes overlapping relayed dialogs. Development checks use Pi 1.4.0. Revamped automation details distinguish manual runs from active/paused schedules and explain failure handling. Agent links and shared reports offer opt-in sandboxed previews without a host-browser controller or URL proxy.
 
@@ -39,7 +41,7 @@ The UI is a static SvelteKit application. There is no Node runtime in production
   <img src="docs/mobile.webp" alt="Session detail on a phone" width="28%" />
 </p>
 
-Screenshots use demo sessions, not private conversation data, and are regenerated with `node tools/screenshots.mjs` (see [Running locally from source](#running-locally-from-source)). See the [session menu](docs/session-menu.webp), [desktop session rows](docs/session-list-desktop.webp) and [mobile session list](docs/session-list.webp), plus [attachment previews](docs/attachments.webp), [file-grouped changes](docs/changes.webp) and [connection recovery](docs/connection-error.webp). Explore the new [automation list](docs/automations.webp), [summary](docs/automation-detail.webp), [run history](docs/automation-history.webp), [job editor](docs/automation-editor.webp), and [rich results](docs/automation-result.webp).
+Screenshots use demo sessions, not private conversation data, and are regenerated with `node tools/screenshots.mjs` (see [Running locally from source](#running-locally-from-source)). See the [session menu](docs/session-menu.webp), [desktop session rows](docs/session-list-desktop.webp) and [mobile session list](docs/session-list.webp), plus [attachment previews](docs/attachments.webp), [Changes on a computer](docs/changes-desktop.webp) and [one changed file](docs/changes-detail.webp), [file-grouped changes](docs/changes.webp) and [connection recovery](docs/connection-error.webp). Explore the new [automation list](docs/automations.webp), [summary](docs/automation-detail.webp), [run history](docs/automation-history.webp), [job editor](docs/automation-editor.webp), and [rich results](docs/automation-result.webp).
 
 ## Install
 
@@ -132,6 +134,7 @@ Optional environment variables (none are required):
 
 | Variable | Effect |
 |---|---|
+| PI_COMPANION_BROWSER | absolute path of the Chromium-based browser for live views, or `off` |
 | PI_COMPANION_SERVER | use this daemon binary |
 | PI_COMPANION_URL | daemon WebSocket URL (default ws://127.0.0.1:43721); autostart only happens for loopback URLs |
 | PI_COMPANION_AUTOSTART=0 | disable automatic starts/upgrades and startup monitoring (does not uninstall a previously registered service) |
@@ -182,17 +185,30 @@ The composer is free as soon as a message is sent. Until Pi takes it, the messag
 
 Pi's extension `sendUserMessage` returns nothing and has no queue disposition event, so Companion correlates its own submissions through the `input`, `before_agent_start`, `message_start` and `agent_settled` hooks. Another extension that swallows a message, a prompt that fails before a run starts, or messages restored to the terminal editor therefore end as *Not confirmed* or *Cancelled*. Companion never edits or submits the terminal editor. A stable submission ID and a queue disposition event in Pi's extension API would remove this inference.
 
+## Steering and stopping
+
+While Pi works, the composer has a **Steer** toggle and a **Stop** button. With **Steer** on (the default, as Enter is in Pi's terminal) Pi reads your message during the current turn; off, the message waits until the turn ends. **Stop** ends the current turn, like Escape in the terminal: Pi keeps the conversation, and messages it had not read yet are marked *Cancelled*.
+
 ## Reviewing changes
 
-Changes reads the selected Git worktree itself (staged, unstaged, new, deleted and renamed files), so shell, delegate and your own edits are all included. Files this session recorded editing are labelled, but a label never claims that every line in the file came from the agent. **Session edits** narrows the view to those files. **Committed** compares the branch with its upstream, or else its default branch, and says so when there is nothing to compare with.
+Changes reads the selected Git worktree itself (staged, unstaged, new, deleted and renamed files), so shell, delegate and your own edits are all included. An open file says *Edited by Pi* when this session recorded editing it, which never claims that every line in the file came from the agent. **All** shows every uncommitted change, **By Pi** narrows it to those files, and **Committed** compares the branch with its upstream, or else its default branch, and says so when there is nothing to compare with.
 
-The selected worktree is read first under one deadline; other worktrees that are slow or missing are listed as not checked. A view that changed while it was being read is marked so.
+The selected worktree is read first under one deadline; other worktrees that are slow or missing are listed as unavailable. A view that changed while it was being read is marked so.
 
 Credential locations and key files are listed without content, matching the file bridge. Names or changes that merely look secret are withheld until you ask for that one file. This is a safety net, not secret detection.
 
 ## Local servers and live pages
 
-Loopback URLs that Pi or its tools print (a dev server, a `lavish-axi` review) are listed in the session options (⋯) menu, even when the tool output that printed them is collapsed. Opening one asks first, then serves it through the short-lived bridge. The bridge carries requests, event streams and WebSockets, so live reload and review pages work from a paired device. Pages still run sandboxed with an opaque origin, so ones that depend on cookies, `localStorage` or workers may not work fully.
+Loopback URLs that Pi writes in its replies (a dev server, a `lavish-axi` review) are links. Opening one asks first.
+
+If Chrome, Chromium, Edge or Brave is installed on the computer running Pi, the page then opens as a **live view**: that browser runs headless with an empty profile of its own, sends its picture to your device and does what you do there. The page runs unchanged, so sign-in, storage, workers and absolute addresses work.
+
+- Tap to click, swipe to scroll, hold and move to drag. The keyboard button types; it lights up when a text field has focus. On a computer, use the mouse and keyboard directly.
+- Drop-downs and page dialogs open as native sheets. A page that opens in a new tab replaces the current one.
+- Switch between phone and desktop size, reload, go back, or edit the address within the same server.
+- The camera button attaches a picture of the page to your message, to show Pi what you mean.
+
+Without such a browser, or with **Load on this device instead**, the page loads in a sandboxed frame through the relay, where cookies and storage do not work. Set `PI_COMPANION_BROWSER` to a browser's absolute path to choose one, or to `off` to always use the relay. See [Companion bridge](#companion-bridge) for the limits.
 
 ## What the usage numbers cover
 
@@ -255,7 +271,7 @@ Shared session title, model, effort and working directory refresh on Pi events a
 
 Use the composer’s **/** button to discover native Pi controls, installed extension commands, prompt templates, and skills. A supported slash command is highlighted in the composer and transcript. Plan mode calls the installed `/plan` command; if none is registered, Companion explains that instead of sending the command as ordinary chat.
 
-In a connected, idle session, choose **Compact session** from the three-dot menu or enter `/compact [instructions]`. Pi runs its own compaction to summarize earlier context; the operation is reported in Activity. `/name <name>` and `/session` also use native Pi session controls. Terminal-only commands such as `/reload` must still be performed at the terminal.
+In a connected, idle session, choose **Compact session** from the three-dot menu or enter `/compact [instructions]`. Pi runs its own compaction to summarize earlier context; the operation is reported in Activity. **Reload session** (or `/reload`) reloads extensions, skills, prompts and settings, as `/reload` does in the terminal; the session stays in the dashboard and shows as reconnecting for a moment. Reloading runs the registered `/companion-reload` command, because Pi only lets a command reload. `/name <name>` and `/session` also use native Pi session controls.
 
 Use `/model` or **Change model** in the session menu to choose from the models available to Pi. `/model provider/model-id` selects a model directly. Pi must be connected and idle; the switch applies to that session.
 
@@ -334,17 +350,23 @@ This means the agent can consume uploaded artifacts using its normal file capabi
 
 Select a link in an agent reply or formatted automation output to open Companion's preview dialog. Public HTTPS links first show the destination; choose **Load website preview** to contact that site from your current browser. Websites that block embedding require **Open in new tab**. Plain `http://` sites, IP-address URLs and other non-localhost addresses are not proxied; use **Open in new tab**. Localhost servers and local files use the [Companion bridge](#companion-bridge).
 
-In **Shared files**, use **All files**, **Agent**, or **You** to filter by who uploaded the file; filename search works within that filter. Choose **Preview** for a registered upload. Files up to 2 MiB can display as safe raster images, escaped text or a static HTML snapshot. HTML scripts, navigation and external assets are disabled; JavaScript-dependent pages need the original file outside Companion. Unsupported or larger files remain downloadable.
+In **Shared files**, use **All files**, **Agent**, or **You** to filter by who uploaded the file; filename search works within that filter. Choose **Preview** for a registered upload. Raster images up to 20 MiB open in the full-screen viewer; files up to 2 MiB can display as escaped text or a static HTML snapshot. HTML scripts, navigation and external assets are disabled; JavaScript-dependent pages need the original file outside Companion. Unsupported or larger files remain downloadable.
 
-To share a generated local report, the agent must first upload the chosen file through the existing local-admin upload API (`POST /api/sessions/{session_id}/files?source=agent`, multipart field `file`). The agent can then link its unique shared filename, returned sandbox path or session download URL. Companion resolves these references to an existing opaque file id. A path that is not an upload can only be fetched through the confirmed [bridge](#companion-bridge). Previewing does not launch, stream or control the host browser. See [Security model](SECURITY.md#web-ui-hardening) for isolation and privacy limits.
+To share a generated local report, the agent must first upload the chosen file through the existing local-admin upload API (`POST /api/sessions/{session_id}/files?source=agent`, multipart field `file`). The agent can then link its unique shared filename, returned sandbox path or session download URL. Companion resolves these references to an existing opaque file id. A path that is not an upload can only be fetched through the confirmed [bridge](#companion-bridge). Previewing a file or website does not use a browser on that computer; only a [live view](#local-servers-and-live-pages) does. See [Security model](SECURITY.md#web-ui-hardening) for isolation and privacy limits.
+
+### Images in the conversation
+
+Pictures a tool returns to Pi (a browser screenshot, an image file it reads) appear under the activity they came from, as one picture or a row to scroll. Local images in a reply (`![Totals](out/totals.png)`) appear in place, and images you attached show in your message. Tap one to open the viewer: swipe or use the arrow keys for the other images of the same turn, tap to zoom, or download it.
+
+Tool pictures are PNG, JPEG, GIF or WebP, at most four per call and 7.5 MB together. They are stored as **Agent** files of the session, so they share its storage limit and are deleted with it. An image a reply mentions is copied when it scrolls into view, under the same rules as a [fetched file](#companion-bridge). Images on other servers are shown as links, so reading a reply never contacts them.
 
 ### Companion bridge
 
-The device can act on what the agent mentions, without any tunnel changes. Links in a reply, and inline `code` that unmistakably names a file or a localhost server (underlined when actionable), open a prompt first. Nothing is fetched or relayed until you confirm.
+The device can act on what the agent mentions, without any tunnel changes. Links in a reply, and inline `code` that unmistakably names a file or a localhost server (underlined when actionable), open a prompt first. Nothing is fetched or relayed until you confirm, except raster images: a reply shows those directly, and tapping a link to one opens it.
 
 | The agent mentions | You confirm | What happens |
 |---|---|---|
-| `http://localhost:3000` (also `127.0.0.1`, `[::1]`, `0.0.0.0`) | **Open server** | The daemon mints an unguessable link that lives on a five-minute lease (an open preview renews it every minute) and relays `/bridge/<token>/...` to that loopback server. It opens in a sandboxed frame; closing the preview ends the link (**Open in new tab** only works while it is open). |
+| `http://localhost:3000` (also `127.0.0.1`, `[::1]`, `0.0.0.0`) | **Open server** | The daemon mints an unguessable link that lives on a five-minute lease (an open preview renews it every minute) for that loopback server. It opens as a [live view](#local-servers-and-live-pages), or in a sandboxed frame relayed through `/bridge/<token>/...`. Closing the preview ends the link (**Open in new tab** only works while it is open). |
 | `/work/app/out/report.html`, `~/notes.md`, `docs/guide.md`, `file:///...` | **Fetch and preview** or **Fetch and download** | The daemon copies the file into the session's shared files (as an **Agent** upload). The usual preview and download controls take over. Fetching again refreshes the copy. |
 
 Limits, all enforced by the daemon, not the UI:
@@ -352,7 +374,8 @@ Limits, all enforced by the daemon, not the UI:
 - Servers: `http://` on loopback only, the exact address (port included) must appear in the session's agent output, and Companion's own ports (43721/43722 or their overrides) are never bridged. Closing the preview, turning the bridge off, unsharing the session, archiving it, revoking the device or Pi stopping ends links for good, including responses already streaming; they are never revived. While Pi is disconnected nothing is bridged. If a close cannot reach the daemon (offline), it is retried and the link still lapses with its lease.
 - Each preview gets its own link, so two previews of one server never share it (16 per device per session). Relays are capped at 32 at once; streamed responses at 100 MiB, five minutes and 60 idle seconds; pages that are rewritten must arrive within 30 seconds (10 idle) or fail with 504.
 - Files: the path (symlinks resolved) must be inside the session's working directory, that session's own Companion temp folder, or `<temp>/pi-companion/.shared`. Other sessions' folders are never reachable. It must appear in the session's agent output as a whole path (`report.html.bak` does not vouch for `report.html`), be a regular file within the upload limit and MIME allowlist, and must not look like credentials (`.env*`, `.git`, `.ssh`, `.aws`, `*.pem`, `secrets.json`, `.git-credentials`, Companion's own state, and similar). Filename rules are a best-effort safety net, not a guarantee; the confirmation prompt is the real control. A session that reports no usable working directory cannot fetch files. What you typed into a prompt cannot vouch for a path or server. Paths with spaces work when written plainly or percent-encoded.
-- Proxied pages run in an opaque origin: no cookies are relayed. Root-relative URLs and absolute URLs to the bridged port (`http://localhost:3000/app.js` in `src`/`href`/`url()`/`@import`) are rewritten in HTML, CSS and JS; `fetch`/`Request`, XHR, `EventSource`, `sendBeacon` and `WebSocket` are redirected at runtime. WebSocket tunnels go only to the server the link was opened for, are capped, and end with the link. This is best effort (`srcset` and URLs built in script are not covered). Web Workers are not supported: the sandboxed frame has an opaque origin.
+- Live views: at most three at once, each a separate browser that ends with its link. It can reach this computer and public addresses, but never Companion's own ports or other machines on the local network. Downloads and file choosers are off.
+- Relayed pages run in an opaque origin: no cookies are relayed. Root-relative URLs and absolute URLs to the bridged port (`http://localhost:3000/app.js` in `src`/`href`/`url()`/`@import`) are rewritten in HTML, CSS and JS; `fetch`/`Request`, XHR, `EventSource`, `sendBeacon` and `WebSocket` are redirected at runtime. WebSocket tunnels go only to the server the link was opened for, are capped, and end with the link. This is best effort (`srcset` and URLs built in script are not covered). Web Workers are not supported: the sandboxed frame has an opaque origin.
 - Automation sessions cannot use the bridge.
 
 See [Security model](SECURITY.md#companion-bridge).
@@ -405,14 +428,14 @@ A single-page SvelteKit app, embedded in the daemon binary:
 |---|---|---|
 | Overview | everyone | Dot-field hero, live counts, sessions that need your answer, a labeled live-session table, and a spaced onboarding/help panel with Claymorphism actions |
 | Sessions | everyone | Searchable, filterable full-width session rows (Working / Waiting / Ended); the whole row opens the session, the status badge sits top-right, and ended sessions offer a safe Archive action. Paired devices only see shared sessions |
-| Session detail | everyone | Activity-first transcript with Markdown, highlighted code, Mermaid diagrams, collapsible tool output/thinking and question sheets. Compact header and navigation leave more space for the shell. The expanding composer includes Auto/Plan selection, attachment previews and a full-width labeled Send/Steer action; Plan uses the existing `/plan` command, not an agent permission setting. The top-right menu opens Shared files, Review changes, Compact session, and Archive session. The session header shows a status dot; clicking its title reveals status and session metadata. Changes offers session-edits or whole-worktree scope, worktree selection, staged/unstaged patches, a filename filter, and previous/next file navigation. Files without previews remain listed; selecting a file resets patch scrolling |
+| Session detail | everyone | Activity-first transcript with Markdown, highlighted code, Mermaid diagrams, collapsible tool output/thinking and question sheets. Compact header and navigation leave more space for the shell. The expanding composer includes a Steer toggle and Stop while Pi works, a Plan toggle and attachment previews; Plan uses the existing `/plan` command, not an agent permission setting. The top-right menu opens Changes, Files, Background work, Tasks, Change model, Compact session and Reload session, and Archive session once the session ended. The session header shows a status dot; clicking its title reveals status and session metadata. Changes offers All, By Pi and Committed views, worktree selection when there are several, a filename filter, and previous/next file navigation. Files without previews remain listed; selecting a file resets patch scrolling |
 | Devices | local console only | Pairing, connection status, disconnect and revoke |
 | Settings | everyone | Theme, notification and camera permissions; on the console also daemon settings with a save bar that appears only for unsaved edits |
 | Help, Privacy, Terms | everyone | Setup stepper, commands, tools, troubleshooting; data handling; terms of use. Help is opened from the Overview |
 
 The Live indicator in the header and sidebar opens the connection sheet (status, version and, on this computer, the console and device addresses and data folders).
 
-Changes shows dirty files with successful file-operation records in that session, including Pi Jar subagent files explicitly applied to the parent checkout—not every dirty file in the repository. Filter changed files without leaving the diff. Worktree selection and attribution warnings stay under Options. In the conversation, agent writes and edits have collapsed content previews and a separate detail dialog. Shell-only edits or delegates without an applied-file report may be missing, and a shared file’s patch can contain other sessions’ hunks. Reload the Pi extension to enable this scope in an existing session.
+The **By Pi** view of Changes shows dirty files with successful file-operation records in that session, including Pi Jar subagent files explicitly applied to the parent checkout. In the conversation, agent writes and edits have collapsed content previews and a separate detail dialog. Shell-only edits or delegates without an applied-file report may be missing, and a shared file’s patch can contain other sessions’ hunks. Reload the Pi extension to enable this scope in an existing session.
 
 The session’s three-dot menu opens **Background work** (shells and subagents with live elapsed time) and **Tasks** (a scrollable checklist with statuses and subtasks). Elapsed time uses the source start timestamp when available, otherwise the first active report; it freezes while disconnected. Select a task to open a separate dialog with its latest reported shell output or agent report. This is a bounded snapshot, not a live log or full agent transcript.
 
@@ -465,7 +488,8 @@ The initial slice supports:
 - multiple live Pi sessions
 - prompt
 - steer
-- abort
+- stop (abort)
+- compact and reload
 - /plan
 - git diff
 - streamed lifecycle/tool/message events
@@ -518,7 +542,7 @@ Tests cover the question relay, deferred per-session startup and remote-off/re-e
 
     npm test
 
-Optional browser regressions run with `npm run test:previews`. Like the screenshot generator, this requires Playwright with Chromium (or `PLAYWRIGHT` pointing to its module and `CHROME` to a browser executable). The script uses isolated state and mock external pages to check mobile/desktop automation layouts, malicious HTML isolation, website consent, paired-device credentials/revocation, stale link requests and focus restoration. It does not use real conversations or contact the preview websites.
+Optional browser regressions run with `npm run test:previews` and `npm run test:live`. Like the screenshot generator, this requires Playwright with Chromium (or `PLAYWRIGHT` pointing to its module and `CHROME` to a browser executable). The script uses isolated state and mock external pages to check mobile/desktop automation layouts, malicious HTML isolation, website consent, paired-device credentials/revocation, stale link requests and focus restoration. It does not use real conversations or contact the preview websites.
 
 UI modules import shared code through the `#lib/*` subpath import declared in `ui/package.json` (SvelteKit 3 replaced `$lib`). Subpath imports do not guess extensions, so always write the full file name: `#lib/format.ts`, `#lib/companion.svelte.ts`, `#lib/Icon.svelte`. `ui/tsconfig.json` extends SvelteKit's generated `$app/tsconfig`.
 

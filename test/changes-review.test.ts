@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { filterChangedFiles, numberDiffLines } from '../ui/src/lib/diff.ts';
-import { completedTools, navigationIndex, selection, summarize, validateReply } from '../ui/src/lib/changes/review.ts';
+import { changeKind, completedTools, navigationIndex, selection, splitPath, summarize, totals, validateReply, viewOf } from '../ui/src/lib/changes/review.ts';
 import type { Diff } from '../ui/src/lib/types.ts';
 
 const patch = 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
@@ -22,6 +22,17 @@ test('All keeps both patches for a partially staged file and separates untracked
   assert.equal(selection(hits, rows[1]), rows[1]);
   assert.equal(selection(hits.slice(1), rows[0]), rows[1]);
   assert.equal(selection(filterChangedFiles(rows, 'missing')), undefined);
+});
+
+test('the summary counts files once and names what happened to each', () => {
+  const { rows } = summarize({ Unstaged: unstaged, Staged: staged }, false);
+  assert.deepEqual(totals(rows), { files: 2, additions: 2, deletions: 2 });
+  assert.deepEqual(rows.map(row => changeKind(row).mark), ['M', 'M', 'A']);
+  assert.equal(changeKind({ ...rows[0], deleted: true }).label, 'Deleted');
+  assert.equal(changeKind({ ...rows[0], oldPath: 'before.ts' }).label, 'Renamed');
+  assert.deepEqual(splitPath('src/lib/a.ts'), { name: 'a.ts', directory: 'src/lib' });
+  assert.deepEqual(splitPath('new/'), { name: 'new/', directory: '' });
+  assert.deepEqual([viewOf('worktree', false), viewOf('session', false), viewOf('worktree', true)], ['all', 'session', 'committed']);
 });
 
 test('large, truncated, binary and withheld previews do not invent zero totals', () => {

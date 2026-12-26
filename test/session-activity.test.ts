@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ActivityEntry } from '../ui/src/lib/activity.ts';
-import { durationLabel, fileReplacements, groupActivity } from '../ui/src/lib/session-activity.ts';
+import { activityLabel, durationLabel, fileReplacements, groupActivity } from '../ui/src/lib/session-activity.ts';
 import { replayActivity } from '../ui/src/lib/activity.ts';
 import { ToolProgress } from '../src/tool-progress.ts';
 
@@ -19,6 +19,18 @@ test('only routine activity is grouped; file changes, failures, running tools an
   assert.deepEqual(groupActivity(feed).map(group => [group.routine, group.rows.map(row => row.entry.id)]), [
     [true, [1, 2]], [false, [3]], [false, [4]], [false, [5]], [false, [6]], [false, [7]], [true, [8]]
   ]);
+});
+
+test('turn markers are dropped, finished thoughts join the group and milestones stand alone', () => {
+  const feed = [
+    entry(1, 'lifecycle', 'Pi started working'), entry(2, 'thinking', 'Thinking'), entry(3, 'tool', 'read', 'ok'),
+    entry(4, 'tool', 'read', 'ok'), entry(5, 'tool', 'bash', 'ok'), entry(6, 'lifecycle', 'Pi stopped and is waiting'),
+    entry(7, 'lifecycle', 'Pi started working'), entry(8, 'thinking', 'Thinking')
+  ];
+  const ids = (live: boolean) => groupActivity(feed, live).map(group => [group.routine, group.rows.map(row => row.entry.id)]);
+  assert.deepEqual(ids(true), [[true, [2, 3, 4, 5]], [false, [6]], [false, [8]]]);
+  assert.deepEqual(ids(false).at(-1), [true, [8]]);
+  assert.equal(activityLabel(groupActivity(feed)[0].rows), 'Thought, read 2 files, ran a command');
 });
 
 test('file previews support batch edits, deleted text, and new files', () => {

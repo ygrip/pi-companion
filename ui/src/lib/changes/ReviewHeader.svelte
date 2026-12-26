@@ -1,98 +1,96 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
+  import { prettyPath } from '../format.ts';
   import type { Review } from './review.svelte.ts';
 
   let { review, ended }: { review: Review; ended: boolean } = $props();
   const latest = $derived(review.summary.latest);
   const baseline = $derived(latest?.baseline);
   const tree = $derived(review.trees.find(item => item.path === review.worktree));
+  const branch = $derived(latest?.branch ?? tree?.branch);
+  const views = [
+    { id: 'all', label: 'All', title: 'Every uncommitted change in this folder' },
+    { id: 'session', label: 'By Pi', title: 'Uncommitted changes in files Pi edited in this session' },
+    { id: 'committed', label: 'Committed', title: 'Commits on this branch that are not on its base' }
+  ] as const;
 </script>
 
 <header>
-  <div class="toolbar">
-    <label for="changes-worktree">Worktree</label>
-    <select id="changes-worktree" class="input" title={review.worktree} value={review.worktree ?? ''}
-      disabled={!review.online || !review.trees.length}
-      onchange={event => review.change(review.scope, event.currentTarget.value, review.committed)}>
-      {#if !review.trees.length}<option value="">{review.worktree ?? 'Session directory'}</option>{/if}
-      {#each review.trees as item (item.path)}
-        <option value={item.path} disabled={Boolean(item.error)}>{item.branch} · {item.path}{#if item.error} · Not checked{/if}</option>
-      {/each}
-    </select>
-    <button class="btn btn-ghost btn-icon" aria-label="Refresh changes" title="Refresh changes"
+  <div class="place">
+    {#if review.trees.length > 1}
+      <select id="changes-worktree" class="input" aria-label="Worktree" title={review.worktree} value={review.worktree ?? ''}
+        disabled={!review.online} onchange={event => review.change(review.scope, event.currentTarget.value, review.committed)}>
+        {#each review.trees as item (item.path)}
+          <option value={item.path} disabled={Boolean(item.error)}>{item.branch} · {prettyPath(item.path)}{#if item.error} · unavailable{/if}</option>
+        {/each}
+      </select>
+    {:else if branch}
+      <strong><Icon name="diff" size={15} /><span>{branch}</span></strong>
+      <span class="path" title={review.worktree}>{prettyPath(review.worktree ?? '')}</span>
+    {:else}<span class="path">Reading Git…</span>{/if}
+    <button class="btn btn-ghost btn-icon" class:busy={review.busy} aria-label="Refresh changes" title="Refresh changes"
       disabled={!review.online || review.busy} onclick={() => review.refresh()}><Icon name="refresh" size={17} /></button>
   </div>
-  <div class="controls">
-    <div class="segmented" role="group" aria-label="Change scope">
-      <button aria-pressed={review.scope === 'worktree'} disabled={!review.online} onclick={() => review.change('worktree', review.worktree, review.committed)}>Actual Git</button>
-      <button aria-pressed={review.scope === 'session'} disabled={!review.online} onclick={() => review.change('session', review.worktree, review.committed)}>Agent history</button>
-    </div>
-    <div class="segmented" role="group" aria-label="Comparison">
-      <button aria-pressed={!review.committed} disabled={!review.online} onclick={() => review.change(review.scope, review.worktree, false)}>All changes</button>
-      <button aria-pressed={review.committed} disabled={!review.online} onclick={() => review.change(review.scope, review.worktree, true)}>Committed{#if baseline && 'ahead' in baseline} · {baseline.ahead}{/if}</button>
-    </div>
-  </div>
-  <div class="counts">
-    {#each Object.entries(review.summary.counts) as [status, count]}
-      <span>{status} <b>{count}</b></span>
+  <div class="segmented" role="group" aria-label="Which changes to show">
+    {#each views as view (view.id)}
+      <button aria-pressed={review.view === view.id} disabled={!review.online} title={view.title} onclick={() => review.show(view.id)}>{view.label}</button>
     {/each}
+  </div>
+  <div class="summary">
+    {#if latest}
+      <span><b>{review.totals.files}</b> {#if review.totals.files === 1}file{:else}files{/if}</span>
+      {#if review.totals.additions}<b class="add">+{review.totals.additions}</b>{/if}
+      {#if review.totals.deletions}<b class="del">−{review.totals.deletions}</b>{/if}
+    {/if}
     <span role="status" class="freshness">
-      {#if ended}Session ended · stale
-      {:else if !review.online}Offline · stale
-      {:else if review.busy}Refreshing…
-      {:else if review.summary.errors.length}Refresh incomplete
-      {:else if review.summary.stale || review.dirty}Stale · refresh needed
-      {:else if latest}Checked {new Date(latest.at).toLocaleTimeString()}
-      {:else}Not checked{/if}
+      {#if ended}Session ended
+      {:else if !review.online}Offline
+      {:else if review.busy}Updating…
+      {:else if review.summary.errors.length}Not fully loaded
+      {:else if review.summary.stale || review.dirty}Out of date
+      {:else if latest}Updated {new Date(latest.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{/if}
     </span>
   </div>
 </header>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex (long notices and commit lists scroll independently) -->
-<div class="notice" role="region" aria-label="Worktree details and warnings" aria-live="polite" tabindex="0">
-  {#if review.worktree}<div class="location">{latest?.branch ?? tree?.branch} · {review.worktree}</div>{/if}
-  {#if review.scope === 'session'}<div>Git changes in files with recorded session edits. Other edits may be mixed in.</div>{/if}
-  {#each review.summary.errors as error}<div class="error">{error}</div>{/each}
-  {#each review.summary.warnings as warning}<div class="warning">{warning}</div>{/each}
-  {#each review.trees as item (item.path)}
-    {#if item.error}<div class="warning">{item.path} · Not checked: {item.error}</div>{/if}
-  {/each}
-  {#if baseline && 'missing' in baseline}
-    <div>Committed comparison unavailable: {baseline.missing}</div>
-  {:else if baseline}
-    <details>
-      <summary>{baseline.ahead} commits ahead of {baseline.ref}</summary>
-      <div>Base <code>{baseline.base}</code></div>
-      {#each baseline.commits as commit}<div><code>{commit.oid.slice(0, 8)}</code> {commit.subject}</div>{/each}
-    </details>
-  {/if}
-</div>
+{#if review.summary.errors.length || review.summary.warnings.length || (review.committed && baseline)}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (long notices and commit lists scroll independently) -->
+  <div class="notice" role="region" aria-label="Notes about these changes" aria-live="polite" tabindex="0">
+    {#each review.summary.errors as error}<p class="error">{error}</p>{/each}
+    {#each review.summary.warnings as warning}<p>{warning}</p>{/each}
+    {#if review.committed && baseline}
+      {#if 'missing' in baseline}<p>Cannot compare commits: {baseline.missing}</p>
+      {:else}
+        <details>
+          <summary>{baseline.ahead} {#if baseline.ahead === 1}commit{:else}commits{/if} ahead of {baseline.ref}</summary>
+          {#each baseline.commits as commit (commit.oid)}<p><code>{commit.oid.slice(0, 8)}</code> {commit.subject}</p>{/each}
+        </details>
+      {/if}
+    {/if}
+  </div>
+{/if}
 
 <style>
-  header, .notice { flex: none; background: var(--surface); border-bottom: 1px solid var(--border); color: var(--text-2); font-size: .78rem; }
-  header { position: sticky; top: 0; z-index: 2; padding: 8px 12px; display: grid; gap: 6px 14px; align-items: center; grid-template-columns: minmax(0,1fr); }
-  .toolbar, .controls, .counts { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .toolbar select { min-width: 0; flex: 1; width: 0; min-height: 44px; text-overflow: ellipsis; }
-  .toolbar button { min-width: 44px; min-height: 44px; }
-  .controls { flex-wrap: wrap; }
-  .segmented { flex: 1 1 13rem; min-width: 0; }
-  .segmented button { flex: 1; min-width: 0; padding: 4px; justify-content: center; min-height: 38px; white-space: normal; color: var(--text-2); font-size: .8rem; }
-  .segmented button[aria-pressed='true'] { color: var(--accent-text); }
-  .counts { grid-column: 1 / -1; flex-wrap: wrap; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+  header { flex: none; display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 8px 14px 10px; color: var(--text-2); font-size: .82rem; }
+  .place, .summary { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .place strong { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 5ch; max-width: 60%; color: var(--text); }
+  .place strong span, .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path { flex: 1; min-width: 0; font-size: .76rem; }
+  select { flex: 1; width: 0; min-width: 0; min-height: 44px; text-overflow: ellipsis; border-color: transparent; border-radius: var(--clay-radius-sm); }
+  .place button { flex: none; min-width: 44px; min-height: 44px; }
+  .busy :global(.icon) { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .busy :global(.icon) { animation: none; } }
+  .segmented button { flex: 1; min-width: 0; min-height: 38px; padding: 0 6px; justify-content: center; font-size: .82rem; }
+  .segmented button[aria-pressed='true'] { color: var(--accent-text); font-weight: 650; }
+  .summary { flex-wrap: wrap; gap: 2px 10px; padding-inline: 4px; font-variant-numeric: tabular-nums; }
   b { color: var(--text); }
-  .freshness { margin-left: auto; }
-  .notice { max-height: min(17dvh, 10rem); overflow: auto; line-height: 1.5; background: var(--surface-2); overflow-wrap: anywhere; }
-  .notice > * { padding: 3px 12px; }
+  b.add { color: var(--ok); }
+  b.del { color: var(--danger); }
+  .freshness { margin-left: auto; font-size: .76rem; }
+  .notice { flex: none; max-height: min(20dvh, 9rem); overflow: auto; margin: 0 14px 10px; padding: 8px 12px; border-radius: var(--clay-radius-sm); background: var(--surface-2); color: var(--text-2); font-size: .78rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .notice p + p { margin-top: 4px; }
   .notice:focus-visible { outline-offset: -3px; }
-  .location { white-space: pre-wrap; }
   summary { cursor: pointer; }
-  .warning { color: var(--accent-text); }
   .error { color: var(--danger); }
-  @container (min-width: 850px) { header { grid-template-columns: minmax(0,1fr) minmax(450px,1fr); } }
-  @container (max-width: 480px) {
-    header { padding: 6px 8px; }
-    .controls { gap: 4px; }
-    .counts { font-size: .75rem; gap: 4px 9px; }
-    .segmented button { min-height: 44px; }
-  }
 </style>

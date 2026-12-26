@@ -1,12 +1,21 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
+  import SessionImage from '../SessionImage.svelte';
+  import { filePreviewKind } from '../artifact-preview.ts';
   import { formatBytes, relativeTime } from '../format.ts';
   import { SharedFiles } from './files.svelte.ts';
+  import type { TempFile } from '../types.ts';
   import type { Workspace } from './workspace.svelte.ts';
 
   let { chat }: { chat: Workspace } = $props();
   const list = new SharedFiles(() => chat);
   const files = $derived(list.visible);
+  const pictures = $derived(files.filter(file => filePreviewKind(file) === 'image'));
+  function open(file: TempFile) {
+    const index = pictures.indexOf(file);
+    if (index < 0) chat.open({ kind: 'file', sessionId: chat.id, file });
+    else chat.images = { items: pictures, index };
+  }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard scrolling) -->
@@ -34,10 +43,10 @@
     <ul>
       {#each files as file (file.id)}
         <li>
-          <strong>{file.name}</strong>
+          <div class="title">{#if filePreviewKind(file) === 'image'}<SessionImage thumbnail sessionId={chat.id} {file} onopen={() => open(file)} />{/if}<strong>{file.name}</strong></div>
           <p>{#if file.source}{list.sources[file.source]}{:else}Unknown{/if} · {formatBytes(file.size)} · {relativeTime(file.createdAt)}</p>
           <div class="buttons">
-            <button class="btn" aria-label="Preview {file.name}" onclick={() => chat.preview = { kind: 'file', sessionId: chat.id, file }}>Preview</button>
+            <button class="btn" aria-label="Preview {file.name}" onclick={() => open(file)}>Preview</button>
             <button class="btn" aria-label="Download {file.name}" disabled={list.downloading.includes(file.id)} onclick={() => list.download(file)}>{#if list.downloading.includes(file.id)}Downloading…{:else}Download{/if}</button>
             <button class="btn btn-ghost btn-icon" aria-label="Remove {file.name}" onclick={() => list.remove(file)}><Icon name="trash" size={16} /></button>
           </div>
@@ -57,6 +66,8 @@
   label { display: grid; margin-top: 12px; gap: 6px; }
   input { width: 100%; min-height: 44px; font-size: 1rem; }
   ul { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 0; list-style: none; }
+  .title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .title strong { min-width: 0; }
   .buttons { display: flex; flex-wrap: wrap; gap: 4px; }
   .buttons .btn, .segmented button { padding-inline: 8px; }
 </style>

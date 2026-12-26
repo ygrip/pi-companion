@@ -1077,3 +1077,77 @@ async fn a_websocket_handshake_is_cancelled_when_its_link_ends() {
         let _ = fs::remove_dir_all(cwd.parent().unwrap()).await;
     }
 }
+
+const TINY_PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot-really-a-picture";
+
+fn encoded(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[tokio::test]
+async fn pictures_from_tools_become_session_files_and_the_feed_only_names_them() {
+    let state = test_state();
+    let daemon = serve(local_router(state.clone())).await;
+    let mut browser = ws_connect(daemon, "/ws/browser", None, None).await.unwrap();
+    let mut pi = bridge(daemon, "pictures", false).await;
+    next_matching(&mut browser, |value| value["type"] == "session.register").await;
+    let image = |name: &str, bytes: &[u8]| json!({ "name": name, "mime": "image/png", "data": encoded(bytes) });
+    let send = json!({ "type": "tool.images", "toolCallId": "c1", "images": [
+        image("../../shot.svg", TINY_PNG), image("page.png", b"<svg onload=alert(1)>"), { "name": "x.png", "data": "%%%" }
+    ] });
+    send_json(&mut pi, send.clone()).await;
+    let event = next_matching(&mut browser, |value| value.pointer("/message/event") == Some(&json!("tool.images"))).await;
+    let images = event.pointer("/message/payload/images").unwrap().as_array().unwrap();
+    assert_eq!(images.len(), 1, "only real raster images are kept: {event}");
+    assert_eq!(images[0]["name"], "shot.png", "the name follows the bytes");
+    assert!(!event.to_string().contains(&encoded(TINY_PNG)), "the feed never carries the picture itself");
+
+    let files = session_files(&state, "pictures").await;
+    assert_eq!((files.len(), files[0].source.as_str(), files[0].mime.as_str()), (1, "agent", "image/png"));
+    let id = images[0]["id"].as_str().unwrap();
+    let response = local_router(state.clone()).oneshot(get(&format!("/api/sessions/pictures/files/{id}"), None, None)).await.unwrap();
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes().as_ref(), TINY_PNG);
+
+    // The same call replaces its picture, and a full session drops its oldest copies instead of growing.
+    send_json(&mut pi, send).await;
+    next_matching(&mut browser, |value| value.pointer("/message/event") == Some(&json!("tool.images"))).await;
+    assert_eq!(session_files(&state, "pictures").await.len(), 1);
+    assert_eq!(files_on_disk(&state, "pictures").await, 1);
+    let _ = fs::remove_dir_all(&state.temp_root).await;
+}
+
+#[tokio::test]
+async fn a_live_view_opens_only_for_the_device_that_owns_the_link() {
+    let Workspace { state, cwd, .. } = workspace("live", true).await;
+    let server = upstream().await;
+    let url = format!("http://127.0.0.1:{}", server.port());
+    agent_says(&state, "live", &format!("Running at {url}")).await;
+    let (_, owner) = pair(&state).await;
+    let (_, other) = pair(&state).await;
+    let remote = remote_router(state.clone());
+    let daemon = serve(remote.clone()).await;
+    let origin = loopback_origins(remote_addr()).next().unwrap();
+    let link = open_device_link(&remote, &owner, "live", &url).await;
+    let live = format!("/ws/live/{}", link.trim_start_matches("/bridge/").trim_end_matches('/'));
+    let as_device = |token: &str| format!("pi-companion, token.{token}");
+
+    rejected_with(ws_connect(daemon, &live, Some(&origin), Some("pi-companion")).await, StatusCode::UNAUTHORIZED);
+    rejected_with(ws_connect(daemon, &live, Some(&origin), Some(&as_device("wrong"))).await, StatusCode::UNAUTHORIZED);
+    rejected_with(ws_connect(daemon, &live, Some(&origin), Some(&as_device(&other))).await, StatusCode::NOT_FOUND);
+    rejected_with(ws_connect(daemon, &live, Some("https://evil.example"), Some(&as_device(&owner))).await, StatusCode::FORBIDDEN);
+    rejected_with(ws_connect(daemon, "/ws/live/unknown", Some(&origin), Some(&as_device(&owner))).await, StatusCode::NOT_FOUND);
+    let console = serve(local_router(state.clone())).await;
+    rejected_with(ws_connect(console, &live, None, None).await, StatusCode::NOT_FOUND);
+
+    // Its owner gets in, a page outside the server is refused, and revoking the link ends the view.
+    let mut view = ws_connect(daemon, &live, Some(&origin), Some(&as_device(&owner))).await.unwrap();
+    send_json(&mut view, json!({ "type": "start", "path": "//evil.example/", "viewport": { "width": 400, "height": 800, "scale": 2 } })).await;
+    let ended = next_matching(&mut view, |value| value["type"] == "ended").await;
+    assert_eq!(ended["message"], "That address cannot be opened.");
+    let mut waiting = ws_connect(daemon, &live, Some(&origin), Some(&as_device(&owner))).await.unwrap();
+    state.bridge.lock().await.revoke_session("live");
+    next_matching(&mut waiting, |value| value["type"] == "ended").await;
+    rejected_with(ws_connect(daemon, &live, Some(&origin), Some(&as_device(&owner))).await, StatusCode::NOT_FOUND);
+    let _ = fs::remove_dir_all(cwd.parent().unwrap()).await;
+}

@@ -112,6 +112,43 @@ export function summarize(results: Results, committed: boolean) {
   return { latest, counts, warnings: [...warnings], errors, stale, rows };
 }
 
+/** One choice instead of two switches: what to compare, and whose edits. */
+export type View = 'all' | 'session' | 'committed';
+
+export function viewOf(scope: Scope, committed: boolean): View {
+  if (committed) return 'committed';
+  if (scope === 'session') return 'session';
+  return 'all';
+}
+
+export const statusTitles: Record<Status, string> = { Unstaged: 'Modified', Staged: 'Staged', Untracked: 'New files', Committed: 'Committed' };
+
+/** Git's own letters, plus the words for them. */
+export function changeKind(row: Row) {
+  if (row.deleted) return { mark: 'D', label: 'Deleted', tone: 'del' } as const;
+  if (row.isNew || row.status === 'Untracked') return { mark: 'A', label: 'New', tone: 'add' } as const;
+  if (row.oldPath && row.newPath && row.oldPath !== row.newPath) {
+    if (row.isCopy) return { mark: 'C', label: 'Copied', tone: 'move' } as const;
+    return { mark: 'R', label: 'Renamed', tone: 'move' } as const;
+  }
+  return { mark: 'M', label: 'Modified', tone: 'edit' } as const;
+}
+
+export function splitPath(path: string) {
+  const cut = path.replace(/\/$/, '').lastIndexOf('/');
+  return { name: path.slice(cut + 1), directory: path.slice(0, Math.max(0, cut)) };
+}
+
+/** A file staged and then edited again has two rows but is one file. */
+export function totals(rows: Row[]) {
+  let additions = 0, deletions = 0;
+  for (const { stats } of rows) {
+    additions += stats?.additions ?? 0;
+    deletions += stats?.deletions ?? 0;
+  }
+  return { files: new Set(rows.map(row => row.path)).size, additions, deletions };
+}
+
 export function selection(rows: Row[], selected?: Pick<Row, 'id' | 'path'>) {
   return rows.find(row => row.id === selected?.id) ?? rows.find(row => row.path === selected?.path) ?? rows[0];
 }

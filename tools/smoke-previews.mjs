@@ -27,7 +27,8 @@ let binary = 'server/target/debug/pi-companion-server';
 if (process.platform === 'win32') binary += '.exe';
 if (process.env.COMPANION_BINARY) binary = process.env.COMPANION_BINARY;
 const daemon = spawn(binary, [], {
-  env: { ...process.env, PI_COMPANION_HOME: home, PI_COMPANION_ADMIN_ADDR: `127.0.0.1:${admin.port}`, PI_COMPANION_DEVICE_ADDR: `127.0.0.1:${device.port}` },
+  // The relay is under test here; smoke-live-view.mjs covers the live view.
+  env: { ...process.env, PI_COMPANION_BROWSER: 'off', PI_COMPANION_HOME: home, PI_COMPANION_ADMIN_ADDR: `127.0.0.1:${admin.port}`, PI_COMPANION_DEVICE_ADDR: `127.0.0.1:${device.port}` },
   stdio: ['ignore', 'pipe', 'pipe']
 });
 let daemonLog = '';
@@ -160,7 +161,7 @@ try {
   assert.ok(websiteRequests > 0);
   await page.keyboard.press('Escape');
   await page.getByRole('link', { name: 'Local app', exact: true }).click();
-  await dialog.getByRole('heading', { name: 'Open this local server through Companion?' }).waitFor();
+  await dialog.getByRole('heading', { name: 'Open this local server?' }).waitFor();
   assert.equal(await dialog.locator('iframe').count(), 0, 'localhost is not relayed before the person confirms');
   await dialog.getByRole('button', { name: 'Open server' }).click();
   const bridgeFrame = dialog.locator('iframe');

@@ -46,14 +46,14 @@ fn upstream_request(endpoint: &Endpoint, headers: &HeaderMap, path: &str) -> Api
 }
 
 /// Everything that ends a tunnel: its link being revoked or lapsing, or the daemon stopping.
-struct Cancellation {
+pub(super) struct Cancellation {
     revoked: watch::Receiver<bool>,
     lease_deadline: watch::Receiver<tokio::time::Instant>,
     shutdown: broadcast::Receiver<()>,
 }
 
 impl Cancellation {
-    fn watch(state: &AppState, endpoint: &Endpoint) -> Self {
+    pub(super) fn watch(state: &AppState, endpoint: &Endpoint) -> Self {
         Self {
             revoked: endpoint.revoked.subscribe(),
             lease_deadline: endpoint.lease_deadline.subscribe(),
@@ -67,7 +67,7 @@ impl Cancellation {
             || !matches!(self.shutdown.try_recv(), Err(TryRecvError::Empty))
     }
 
-    async fn happened(&mut self) {
+    pub(super) async fn happened(&mut self) {
         tokio::select! {
             _ = until_revoked(&mut self.revoked) => {}
             _ = until_lease_expired(&mut self.lease_deadline) => {}

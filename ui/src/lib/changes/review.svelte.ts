@@ -2,8 +2,8 @@ import { tick, untrack } from 'svelte';
 import { companion, type DiffRequestOptions } from '../companion.svelte.ts';
 import type { Diff, GitWorktree } from '../types.ts';
 import { filterChangedFiles } from '../diff.ts';
-import { completedTools, navigationIndex, selection, summarize, validateReply,
-  type Part, type Results, type Row, type Scope } from './review.ts';
+import { completedTools, navigationIndex, selection, summarize, totals, validateReply, viewOf,
+  type Part, type Results, type Row, type Scope, type View } from './review.ts';
 
 export class Review {
   scope = $state<Scope>('worktree');
@@ -20,6 +20,9 @@ export class Review {
   summary = $derived(summarize(this.results, this.committed));
   rows = $derived(filterChangedFiles(this.summary.rows, this.query));
   current = $derived(selection(this.rows, this.selected));
+  position = $derived(this.rows.findIndex(row => row.id === this.current?.id));
+  totals = $derived(totals(this.summary.rows));
+  view = $derived(viewOf(this.scope, this.committed));
   private currentId = $derived(this.current?.id);
   completed = $derived.by(() => completedTools(companion.activity[this.sessionId()] ?? []));
   online = $derived.by(() => companion.connection === 'online' && this.enabled());
@@ -83,6 +86,18 @@ export class Review {
     this.results = {};
     this.detail = false;
     this.refresh();
+  }
+
+  show(view: View) {
+    let scope: Scope = 'worktree';
+    if (view === 'session') scope = 'session';
+    this.change(scope, this.worktree, view === 'committed');
+  }
+
+  /** Move to the previous or next file without going back to the list. */
+  step(delta: number) {
+    const next = this.rows[this.position + delta];
+    if (next) this.selected = { id: next.id, path: next.path };
   }
 
   confirmPreview(file: Row) {

@@ -89,7 +89,11 @@ export type SessionTelemetry = {
 export type TerminalPopup = { id: string; lines: string[]; width: number };
 
 export type SessionModel = { id: string; provider: string; name: string; label?: string; rank?: number; scoped?: boolean; efforts?: string[] };
-export type BackgroundWorkItem = { id: string; name: string; state?: string; startedAt?: number; output?: string };
+export type BackgroundWorkItem = {
+  id: string; name: string; state?: string; startedAt?: number; endedAt?: number; output?: string;
+  exitCode?: number;
+  role?: string; model?: string; activity?: string; error?: string; changed?: string[];
+};
 
 export type SessionTask = { id: string; title: string; status: 'pending' | 'in_progress' | 'completed'; activeForm?: string; details?: string; parentId?: string };
 

@@ -7,14 +7,14 @@ import { TelemetryRelay } from "./telemetry.js";
 import { PopupRelay } from "./popup.js";
 import { BackgroundWorkTracker } from "./background-work.js";
 import { gitChangesError, readGitChanges } from "./git-changes.js";
-import { nativeCommands, splitSlash } from "./remote-commands.ts";
+import { nativeCommands, RELOAD_COMMAND, splitSlash } from "./remote-commands.ts";
 import { effortLevels, sessionModels } from "./model-catalog.ts";
 import type { CompactionDetails, CompactionOutcome, CompactionUpdate } from "./compaction.ts";
 import { runAsSubmission, SubmissionTracker, type InputObservation } from "./submissions.ts";
 import { sessionChangedPaths } from "./session-changes.js";
 import { normalizeTasks, sessionTasks } from "./session-tasks.js";
 import { heuristicTitle, inferTitle, needsInference, promptKey, savedTitles, TITLE_ENTRY, type TitleUsage } from "./title.js";
-import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile, ThinkingLevel } from "./protocol.js";
+import type { AskAnswers, AskRequest, BridgeMessage, BrowserCommand, DeliverAs, ServerMessage, SessionSnapshot, SessionTask, Submission, TempFile, ToolImage, ThinkingLevel } from "./protocol.js";
 
 /** Browser ids are up to 128 characters; the daemon puts a 17 character owner tag before them. */
 const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
@@ -61,6 +61,8 @@ export class CompanionBridge implements AskChannel {
   private readonly nativeRequests = new Map<string, { text: string; deliverAs: DeliverAs }>();
   private compacting = false;
   private shareEpoch = 0;
+  /** Set on the bridge that replaces one closed by a reload, until the feed was told. */
+  private reloaded = false;
   private pendingDeletes = new Map<string, { resolve: (result: { ok: boolean; error?: string }) => void; timer: NodeJS.Timeout }>();
   private snapshot: SessionSnapshot = {
     id: "",
@@ -182,8 +184,9 @@ export class CompanionBridge implements AskChannel {
       commands: [
         ...nativeCommands.filter(command => command.name === "compact" ? typeof ctx.compact === "function"
           : command.name === "name" ? typeof this.pi.setSessionName === "function"
+          : command.name === "reload" ? this.canReload()
           : command.name === "model" ? typeof this.pi.setModel === "function" && typeof ctx.modelRegistry?.getAvailable === "function" : true),
-        ...(this.pi.getCommands?.() ?? []).filter(command => !nativeCommands.some(native => command.name === native.name)).slice(0, 500).map(command => ({
+        ...(this.pi.getCommands?.() ?? []).filter(command => command.name !== RELOAD_COMMAND && !nativeCommands.some(native => command.name === native.name)).slice(0, 500).map(command => ({
           name: command.name, description: command.description?.slice(0, 500), source: command.source
         }))
       ]
@@ -396,6 +399,8 @@ export class CompanionBridge implements AskChannel {
       this.downSince = 0;
       this.retryDelay = 1000;
       this.send({ type: "register", session: this.snapshot });
+      if (this.reloaded) this.emit("session.reloaded", {});
+      this.reloaded = false;
     });
     ws.on("message", raw => {
       if (this.ws !== ws || this.closed || !this.snapshot.remoteEnabled) return;
@@ -436,8 +441,17 @@ export class CompanionBridge implements AskChannel {
     this.ws?.close();
   }
 
+  /** The session was reloaded; say so in the feed once the daemon is connected again. */
+  announceReload() {
+    this.reloaded = true;
+  }
+
   emit(event: string, payload: unknown) {
     this.send({ type: "event", event, payload });
+  }
+
+  sendToolImages(toolCallId: string, images: ToolImage[]) {
+    if (images.length) this.send({ type: "tool.images", toolCallId, images });
   }
 
   updateStatus(status: "active" | "idle" | "stopped") {
@@ -519,13 +533,16 @@ export class CompanionBridge implements AskChannel {
         await this.submit(command.text, command.type === "steer" ? "steer" : "followUp", message.requestId);
         break;
       case "abort":
-        this.ctx?.abort();
+        this.abort(message.requestId);
         break;
       case "plan":
         await this.submit(`/plan${command.text?.trim() ? " " + command.text.trim() : ""}`, "followUp", message.requestId);
         break;
       case "compact":
         this.compact(command.instructions ?? "", message.requestId);
+        break;
+      case "reload":
+        this.reload(message.requestId);
         break;
       case "model_select":
         await this.selectModel(command.modelId, message.requestId);
@@ -615,6 +632,7 @@ export class CompanionBridge implements AskChannel {
         this.nativeRequests.set(requestId, { text, deliverAs });
       }
       if (slash.name === "compact") { this.compact(slash.args, requestId); return; }
+      if (slash.name === "reload") { this.reload(requestId); return; }
       if (slash.name === "model") {
         if (slash.args) { await this.selectModel(slash.args, requestId); return; }
         this.emit("model.select", { models: this.ctx ? this.availableModels(this.ctx) : [] });
@@ -734,6 +752,35 @@ export class CompanionBridge implements AskChannel {
     } catch {
       this.receipt(requestId, "rejected", "Pi could not change the thinking effort.");
     }
+  }
+
+  private abort(requestId?: string) {
+    if (!this.ctx || this.ctx.isIdle()) {
+      this.receipt(requestId, "rejected", "Pi is not working on anything right now.");
+      return;
+    }
+    this.ctx.abort();
+    this.receipt(requestId, "accepted");
+  }
+
+  private canReload() {
+    return (this.pi.getCommands?.() ?? []).some(command => command.name === RELOAD_COMMAND);
+  }
+
+  private reload(requestId?: string) {
+    const ctx = this.ctx;
+    if (!ctx || !this.canReload()) {
+      this.receipt(requestId, "rejected", "This Pi version cannot be reloaded from here.");
+      return;
+    }
+    if (!ctx.isIdle() || ctx.hasPendingMessages?.() || this.compacting) {
+      this.receipt(requestId, "rejected", "Wait until Pi is idle and has no queued messages to reload.");
+      return;
+    }
+    // Reloading closes this bridge, so the answer has to be sent first.
+    this.receipt(requestId, "accepted");
+    // Without deliverAs, Pi runs the text as a command instead of queueing it for the model.
+    void this.pi.sendUserMessage("/" + RELOAD_COMMAND, { expandPromptTemplates: true });
   }
 
   private compact(instructions: string, requestId?: string) {

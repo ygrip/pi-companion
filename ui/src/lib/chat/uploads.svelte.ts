@@ -52,7 +52,7 @@ export class Uploads {
     this.remove(this.items);
   }
 
-  async add(id: string, files: FileList) {
+  async add(id: string, files: FileList | File[]) {
     const generation = this.generation;
     const items: Attachment[] = Array.from(files, file => ({ key: ++this.key, file, status: 'uploading' }));
     this.items = [...this.items, ...items];

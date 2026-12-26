@@ -2,9 +2,13 @@
   import type { Snippet } from 'svelte';
   import Icon from '../Icon.svelte';
   import { durationLabel, isFileChange, type ActivityRow } from '../session-activity.ts';
+  import TerminalOutput from '../TerminalOutput.svelte';
+  import { isShellTool } from '../shell-activity.ts';
   import { replacementDiff } from '../diff.ts';
   import { fileChangeDetail, needsAttention, toolSummary, type FileChangeDetail } from './conversation.ts';
 
+  /** Longer failures start collapsed, so one failed command never fills the screen. */
+  const SHORT_OUTPUT = 6;
   let { row, children, oninspect }: { row: ActivityRow; children: Snippet; oninspect: (detail: FileChangeDetail) => void } = $props();
   const entry = $derived(row.entry);
   const tool = $derived(toolSummary(entry));
@@ -33,7 +37,7 @@
 </div>
 {#if tool.snippet}<div class="snippet"><code>{tool.snippet}</code> {tool.range}</div>{/if}
 {#each tool.questions as question}<p>{question}</p>{/each}
-{#if entry.progress}<pre>{entry.progress}</pre>{/if}
+{#if entry.progress}<TerminalOutput text={entry.progress} label="Live output" live />{/if}
 {#if row.children.length}
   <details open={entry.status !== 'ok' || row.children.some(needsAttention)}>
     <summary>{row.children.length} nested {#if row.children.length === 1}call{:else}calls{/if}{#if failed} · {failed} failed{/if}</summary>
@@ -47,17 +51,21 @@
   </div>
 {/if}
 {#if tool.result && (!isFileChange(entry) || entry.status === 'error')}
-  <details open={entry.status === 'error'}>
+  <details open={entry.status === 'error' && lines <= SHORT_OUTPUT}>
     <summary>Full output · {lines} {#if lines === 1}line{:else}lines{/if}</summary>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard scrolling) -->
-    <pre role="region" aria-label="Tool output" tabindex="0" class:error={entry.status === 'error'}>{tool.result}</pre>
+    {#if isShellTool(entry.title)}<TerminalOutput text={tool.result} label="Tool output" failed={entry.status === 'error'} />
+    {:else}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard scrolling) -->
+      <pre role="region" aria-label="Tool output" tabindex="0" class:error={entry.status === 'error'}>{tool.result}</pre>
+    {/if}
   </details>
 {/if}
 
 <style>
   .label { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; white-space: nowrap; font-size: .83rem; }
   strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
-  b, .error { color: var(--danger); }
+  b { color: var(--danger); }
+  pre.error { border-left: 3px solid var(--danger); }
   .duration { flex: none; font-size: .72rem; color: var(--text-3); }
   .mark { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--text-3); }
   .mark.ok { background: var(--ok); }

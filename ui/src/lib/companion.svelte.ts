@@ -71,11 +71,20 @@ class Companion {
   outbox = $state.raw<PendingMessage[]>(restorePending(globalThis.sessionStorage?.getItem(OUTBOX_KEY) ?? null));
   private pendingCommands = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout>; resolve: (outcome: CommandOutcome) => void }>();
 
+  private socket(url: string) {
+    return this.remote ? new WebSocket(url, ['pi-companion', 'token.' + this.token]) : new WebSocket(url);
+  }
+
+  /** Control channel of a live localhost view (see LiveView.svelte). */
+  liveSocket(path: string) {
+    return this.socket((location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + path);
+  }
+
   private live = new LiveConnection({
     enabled: () => this.booted && this.paired && navigator.onLine !== false,
     create: () => {
       const url = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/ws/browser';
-      return this.remote ? new WebSocket(url, ['pi-companion', 'token.' + this.token]) : new WebSocket(url);
+      return this.socket(url);
     },
     state: (state) => {
       if (state === 'online') return; // Confirm the workspace snapshot before enabling commands.
@@ -725,7 +734,7 @@ class Companion {
     return uploaded;
   }
 
-  async downloadFile(sessionId: string, file: TempFile) {
+  async downloadFile(sessionId: string, file: Pick<TempFile, 'id' | 'name'>) {
     const blob = await this.request<Blob>('/api/sessions/' + encodeURIComponent(sessionId) + '/files/' + encodeURIComponent(file.id), {}, 60_000, 'blob');
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -759,7 +768,7 @@ class Companion {
 
   /** Mint an expiring link that relays to a localhost server the agent mentioned. */
   async bridgeEndpoint(sessionId: string, url: string) {
-    const endpoint = await this.request<{ origin: string; path: string; expiresAt: number; leaseSeconds?: number }>('/api/sessions/' + encodeURIComponent(sessionId) + '/bridge/endpoint', {
+    const endpoint = await this.request<{ origin: string; path: string; expiresAt: number; leaseSeconds?: number; live?: boolean }>('/api/sessions/' + encodeURIComponent(sessionId) + '/bridge/endpoint', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ url })

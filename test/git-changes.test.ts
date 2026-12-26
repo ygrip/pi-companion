@@ -153,7 +153,7 @@ test('session scope excludes unrelated dirt from inventories, patches, previews 
   assert.equal(result.worktrees[0].unstagedFiles, 1);
   assert.equal(splitChangedFiles(result.diff)[0].path, 'subdir/session.txt');
   assert.ok(!result.diff.includes('unrelated'));
-  assert.match(result.warnings.join(' '), /Shell-only edits/);
+  assert.match(result.warnings.join(' '), /through the shell may be missing/);
   const empty = await readGitChanges(repo, false, undefined, []);
   assert.equal(empty.diff, '');
   assert.deepEqual(empty.files, []);
@@ -279,11 +279,12 @@ test('Changes refreshes on open and distinguishes active session lineage from ex
   const review = readFileSync(new URL('../ui/src/lib/changes/review.svelte.ts', import.meta.url), 'utf8');
   assert.match(page, /tab === 'changes'\}[^]*?<Changes \{id\}/);
   assert.match(review, /if \(!this.online\) return;\s*untrack\(\(\) => this.refresh\(\)\)/);
-  assert.match(changes, />Review entire worktree<\/button>/);
+  assert.match(changes, /review\.show\('all'\)\}>Show all changes<\/button>/);
   assert.match(store, /Pi did not return a Git diff/);
-  assert.match(header, /<label for="changes-worktree">Worktree<\/label>/);
-  assert.match(header, />Agent history<\/button>/);
-  assert.match(header, />Actual Git<\/button>/);
+  assert.match(header, /<select id="changes-worktree"[^>]*aria-label="Worktree"/);
+  for (const [id, label] of [['all', 'All'], ['session', 'By Pi'], ['committed', 'Committed']]) {
+    assert.ok(header.includes(`{ id: '${id}', label: '${label}'`), label);
+  }
   assert.match(header, /review.change\(review.scope, event.currentTarget.value, review.committed\)/);
   assert.match(bridge, /const touched = sessionChangedPaths\(manager\?\.getBranch\?\.\(\)/);
   assert.match(bridge, /if \(scope === "session"\) filter = touched;/);

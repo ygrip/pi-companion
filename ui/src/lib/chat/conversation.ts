@@ -18,8 +18,15 @@ export function atBottom(view: Pick<HTMLElement, 'scrollHeight' | 'scrollTop' | 
 export function delivery(mode: 'plan' | 'auto', active: boolean, steer: boolean) {
   if (mode === 'plan') return { label: 'Send plan request', placeholder: 'Plan current conversation…', as: 'plan' } as const;
   if (!active) return { label: 'Send message', placeholder: 'Message Pi…', as: 'followUp' } as const;
-  if (steer) return { label: 'Steer current turn', placeholder: 'Steer the current turn…', as: 'steer' } as const;
-  return { label: 'Queue message', placeholder: 'Queue a follow-up…', as: 'followUp' } as const;
+  if (steer) return { label: 'Steer current turn', placeholder: 'Steer Pi now…', as: 'steer' } as const;
+  return { label: 'Queue message', placeholder: 'Send when this turn ends…', as: 'followUp' } as const;
+}
+
+/** The daemon titles a steer or an answer "You · steer"; the feed shows that part as a tag. */
+export function userTag(title: string) {
+  const [, tag = ''] = title.split(' · ');
+  if (!tag) return '';
+  return tag[0].toUpperCase() + tag.slice(1);
 }
 
 export function thoughtLabel(entry: ActivityEntry, next?: ActivityEntry) {

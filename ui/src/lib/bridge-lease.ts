@@ -3,6 +3,8 @@ export interface BridgeLink {
   origin: string;
   /** How long the daemon keeps the link without a request or renewal. */
   leaseSeconds?: number;
+  /** A browser on the computer running Pi can show this page live. */
+  live?: boolean;
 }
 
 /** The daemon answered and the link is definitely gone (or was never ours): retrying cannot help. */

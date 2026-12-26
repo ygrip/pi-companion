@@ -35,8 +35,26 @@ export function canPreviewAttachment(file: FileCandidate): boolean {
   return ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif'].includes(attachmentMime(file));
 }
 
+const ATTACHMENT_NOTE = 'Attached files already uploaded to this session:\n';
+const ATTACHMENT_LINE = /^- ("(?:[^"\\]|\\.)*"): ("(?:[^"\\]|\\.)*")$/;
+
+export type SentAttachment = { name: string; path: string };
+
+/** A sent message as the person wrote it, apart from the file list `attachmentPrompt` added for Pi. */
+export function splitAttachments(message: string): { text: string; files: SentAttachment[] } {
+  const start = message.lastIndexOf(ATTACHMENT_NOTE);
+  if (start < 0) return { text: message, files: [] };
+  const files: SentAttachment[] = [];
+  for (const line of message.slice(start + ATTACHMENT_NOTE.length).trimEnd().split('\n')) {
+    const match = ATTACHMENT_LINE.exec(line);
+    if (!match) return { text: message, files: [] };
+    files.push({ name: JSON.parse(match[1]), path: JSON.parse(match[2]) });
+  }
+  return { text: message.slice(0, start).trimEnd(), files };
+}
+
 export function attachmentPrompt(text: string, files: Pick<TempFile, 'name' | 'path'>[]): string {
   if (!files.length) return text.trim();
   const references = files.map((file) => `- ${JSON.stringify(file.name)}: ${JSON.stringify(file.path)}`).join('\n');
-  return `${text.trim()}${text.trim() ? '\n\n' : ''}Attached files already uploaded to this session:\n${references}`;
+  return `${text.trim()}${text.trim() ? '\n\n' : ''}${ATTACHMENT_NOTE}${references}`;
 }

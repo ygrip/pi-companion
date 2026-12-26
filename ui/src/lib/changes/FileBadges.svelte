@@ -4,20 +4,20 @@
 </script>
 
 <span class="badges">
-  {#if file.isNew}<span>New</span>{:else if file.deleted}<span>Deleted</span>
-  {:else if file.oldPath && file.newPath && file.oldPath !== file.newPath}
-    <span>{#if file.isCopy}Copied{:else}Renamed{/if}</span>
-  {/if}
-  {#if file.entry?.attribution === 'session'}<span>Session edit · may be mixed</span>{:else}<span>Author unknown</span>{/if}
   {#if file.binary}<span>Binary</span>{:else if file.truncated}<span>Truncated</span>
   {:else if file.entry?.omitted === 'blocked'}<span>Blocked</span>
   {:else if file.entry?.omitted === 'confirm'}<span>Hidden</span>
   {:else if file.previewUnavailable}<span>No preview</span>{/if}
-  {#if file.stats}<b>+{file.stats.additions} −{file.stats.deletions}</b>{:else}<b>Stats unknown</b>{/if}
+  {#if file.stats}
+    {#if file.stats.additions}<b class="add"><span class="sr-only">Added </span>+{file.stats.additions}</b>{/if}
+    {#if file.stats.deletions}<b class="del"><span class="sr-only">Removed </span>−{file.stats.deletions}</b>{/if}
+  {/if}
 </span>
 
 <style>
-  .badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: .75rem; color: var(--text-2); font-weight: 500; }
-  .badges span { border: 1px solid var(--border-strong); padding: 2px 6px; border-radius: 8px; background: var(--surface); }
-  b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .badges { display: flex; flex: none; gap: 6px; align-items: center; font-size: .75rem; color: var(--text-2); }
+  .badges > span { padding: 1px 8px; border-radius: 999px; background: var(--surface-3); }
+  b { font-weight: 650; font-variant-numeric: tabular-nums; }
+  .add { color: var(--ok); }
+  .del { color: var(--danger); }
 </style>

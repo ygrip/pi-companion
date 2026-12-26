@@ -5,7 +5,8 @@ import { errorMessage, toasts } from '../toast.svelte.ts';
 import { attachmentPrompt } from '../attachments.ts';
 import { hasOutboxCapacity, OUTBOX_FULL, restoreToDraft, type PendingMessage } from '../outbox.ts';
 import { matchingSlashCommands, slashToken } from '../slash-commands.ts';
-import type { PreviewTarget } from '../artifact-preview.ts';
+import type { ViewerSet } from '../ImageViewer.svelte';
+import { filePreviewKind, type PreviewTarget } from '../artifact-preview.ts';
 import { delivery, type FileChangeDetail } from './conversation.ts';
 import { Uploads } from './uploads.svelte.ts';
 
@@ -24,6 +25,8 @@ export class Workspace {
   pending = $derived(companion.outbox.filter(item => item.sessionId === this.id));
   askOpen = $state(false);
   preview = $state<PreviewTarget | null>(null);
+  /** Pictures open in the full-screen viewer. */
+  images = $state.raw<ViewerSet | null>(null);
   fileChange = $state.raw<FileChangeDetail | null>(null);
   tab = $state<Panel>('activity');
   loading = $state(true);
@@ -55,6 +58,9 @@ export class Workspace {
       if (reconnected && untrack(() => Boolean(this.historyError))) untrack(() => void this.load());
     });
     $effect(() => {
+      if (!this.active) this.stopping = false;
+    });
+    $effect(() => {
       if (this.readOnly) this.tab = 'activity';
       if (!this.ended && (this.session || companion.connection !== 'online')) return;
       if (!this.uploads.items.length) return;
@@ -80,12 +86,22 @@ export class Workspace {
     finally { this.filesLoading = false; }
   }
 
+  /** Pictures open in the full-screen viewer; everything else in the preview dialog. */
+  open(target: PreviewTarget) {
+    if (target.kind !== 'file' || filePreviewKind(target.file) !== 'image') {
+      this.preview = target;
+      return;
+    }
+    this.preview = null;
+    this.images = { items: [target.file], index: 0 };
+  }
+
   previewFiles = async () => {
     await companion.refreshFiles(this.id);
     return this.files;
   };
 
-  upload(files?: FileList | null) {
+  upload(files?: FileList | File[] | null) {
     if (!files || !this.session || this.readOnly || this.ended || this.reconnecting) return;
     void this.uploads.add(this.id, files);
   }
@@ -93,11 +109,38 @@ export class Workspace {
   modelPicker = $state.raw<ModelPicker>();
   changing = $state(false);
   compacting = $state(false);
-  private idle = $derived(!this.readOnly && this.session?.status === 'idle' && !this.session.compacting && companion.connection === 'online');
+  reloading = $state(false);
+  /** Stop was pressed and Pi has not settled yet. */
+  stopping = $state(false);
+  idle = $derived(!this.readOnly && this.session?.status === 'idle' && !this.session.compacting && companion.connection === 'online');
   modelSupported = $derived(Boolean(this.session?.commands?.some(c => c.name === 'model' && c.source === 'native')));
   canChange = $derived(this.idle && this.modelSupported && !this.changing);
   compactSupported = $derived(this.session?.commands?.some(c => c.name === 'compact' && c.source === 'native'));
   canCompact = $derived(this.idle && this.compactSupported && !this.compacting);
+
+  reloadSupported = $derived(this.session?.commands?.some(c => c.name === 'reload' && c.source === 'native'));
+  canReload = $derived(this.idle && this.reloadSupported && !this.reloading);
+
+  async stop() {
+    if (!this.active || this.readOnly) return;
+    this.stopping = true;
+    const result = await companion.submitCommand(this.id, { type: 'abort' });
+    if (this.disposed || result.status === 'accepted') return;
+    this.stopping = false;
+    // The turn can end by itself just before the stop arrives; that is what was asked for.
+    if (this.active) toasts.show(result.message ?? 'Pi did not confirm the stop. Try again.', 'error');
+  }
+
+  async reload() {
+    if (!this.canReload) return;
+    this.reloading = true;
+    try {
+      const result = await companion.submitCommand(this.id, { type: 'reload' });
+      if (this.disposed) return;
+      if (result.status !== 'accepted') toasts.show(result.message ?? 'Could not confirm the reload. Check Activity.', 'error');
+      else toasts.show('Reloading the Pi session…', 'info');
+    } finally { this.reloading = false; }
+  }
 
   async compact() {
     if (!this.canCompact) return;
@@ -134,7 +177,8 @@ export class Workspace {
 
   prompt = $state('');
   input = $state<HTMLTextAreaElement>();
-  steer = $state(false);
+  /** While Pi works, a message steers the current turn, as Enter does in the terminal. */
+  steer = $state(true);
   mode = $state<'auto' | 'plan'>('auto');
   submitting = $state(false);
   action = $derived(delivery(this.mode, this.active, this.steer));
@@ -249,7 +293,6 @@ export class Workspace {
     }
     if (sent === this.prompt) this.prompt = '';
     this.uploads.remove(items);
-    this.steer = false;
     this.onSend?.();
   }
 

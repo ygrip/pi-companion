@@ -11,7 +11,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { checkAutomationWorkspace } from './check-automation-workspace.mjs';
 import { changesFixture, checkChanges } from './check-changes.mjs';
-import { checkConversation } from './check-conversation.mjs';
+import { checkConversation, checkImagesAndWork } from './check-conversation.mjs';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -357,6 +357,7 @@ try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(BASE + '/sessions/demo-mobile'); await settle(page);
     await checkConversation(browser, open, bridge, BASE, sessions.billing);
+    await checkImagesAndWork(browser, open, bridge, BASE, sessions.billing);
     // Connection recovery: stop the daemon underneath the open page.
     daemon.kill();
     await sleep(2500);

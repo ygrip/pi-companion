@@ -171,7 +171,7 @@ test('bridge modal asks before anything is fetched or relayed and keeps the fram
   assert.match(source, /sandbox="allow-scripts allow-forms allow-modals"/);
   assert.doesNotMatch(source, /allow-same-origin|allow-popups|allow-top-navigation|allow-downloads/);
   assert.match(source, /Fetch this file from the computer running Pi\?/);
-  assert.match(source, /Open this local server through Companion\?/);
+  assert.match(source, /Open this local server\?/);
   // Network calls happen only from the explicit confirm actions.
   assert.equal(source.match(/companion\.bridge(?:File|Endpoint)\(/g)?.length, 2);
   assert.match(source, /onclick=\{\(\) => fetchFile\(true\)\}/);

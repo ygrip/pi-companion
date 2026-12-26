@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ActivityEntry } from '../ui/src/lib/activity.ts';
 import { groupActivity } from '../ui/src/lib/session-activity.ts';
-import { atBottom, delivery, editedPaths, fileChangeDetail, needsAttention, thoughtLabel, toolSummary } from '../ui/src/lib/chat/conversation.ts';
-import { backgroundItems, isActive, leafTasks, outputPreview, workState } from '../ui/src/lib/chat/work.ts';
+import { atBottom, delivery, editedPaths, fileChangeDetail, needsAttention, thoughtLabel, toolSummary, userTag } from '../ui/src/lib/chat/conversation.ts';
+import { backgroundItems, isActive, leafTasks, workStatus } from '../ui/src/lib/chat/work.ts';
 
 const entry: ActivityEntry = { id: 1, at: 1000, kind: 'tool', title: 'edit', status: 'ok', body: '{"path":"a.ts","oldText":"a","newText":"b"}\n→ saved' };
 
@@ -44,11 +44,14 @@ for (const status of ['running', 'error'] as const) {
   });
 }
 
+for (const [title, tag] of [['You', ''], ['You · steer', 'Steer'], ['You · answer', 'Answer']] as const) {
+  test(`a message titled "${title}" is tagged "${tag}"`, () => assert.equal(userTag(title), tag));
+}
+
 test('work summaries preserve shell and agent identities and count only task leaves', () => {
   const item = { id: 'same', name: 'work' };
   const work = backgroundItems({ shells: [item], agents: [{ ...item, state: 'stopped' }] });
-  assert.deepEqual(work.filter(isActive).map(workState), ['running']);
-  assert.equal(outputPreview('stdout:\n\n first result\nnext'), 'first result');
+  assert.deepEqual(work.filter(isActive).map(item => workStatus(item).label), ['Running']);
   assert.deepEqual(leafTasks([{ id: 'a', title: 'parent', status: 'pending' }, { id: 'b', parentId: 'a', title: 'child', status: 'completed' }]).map(task => task.id), ['b']);
 });
 
@@ -94,5 +97,7 @@ test('session UI preserves pending messages, overlay indicators, detached file-c
   assert.match(workspace, /if \(!this\.canSend\) return;\s*if \(companion\.connection !== 'online'\) \{\s*toasts\.show\('Not connected\. Your draft is still here\.', 'error'\);/);
   assert.match(workspace, /if \(!hasOutboxCapacity\(companion\.outbox\)\) \{\s*toasts\.show\(OUTBOX_FULL, 'error'\);\s*return;\s*\}/);
 
+  assert.match(composer, /\{#if chat\.active\}[^]*?onclick=\{\(\) => chat\.stop\(\)\}/);
+  assert.match(header, /openPanel\('changes'\)[^]*?openPanel\('files'\)[^]*?onclick=\{compact\}[^]*?onclick=\{reload\}/);
   assert.match(header, /class="actions"[^]*?onclick=\{openModel\}[^]*?Change model/);
 });
