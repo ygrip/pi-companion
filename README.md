@@ -2,6 +2,8 @@
 
 Lightweight, local-first remote control for Pi sessions.
 
+**Guide:** [Pi Companion: remote control for Pi from your phone](https://readynaz.com/blog/post/pi-companion-remote-control-for-pi/) — setup, paired devices, and local-first architecture. [Automations guide](https://readynaz.com/blog/post/pi-companion-automations/).
+
 [![Watch the Pi Companion walkthrough (2 min)](docs/pi-companion-promo.webp)](docs/pi-companion-promo.mp4)
 
 **[Watch the 2-minute narrated walkthrough](docs/pi-companion-promo.mp4)**: a real Pi session shared with `/remote-control`, a phone paired from the dashboard, Pi's questions answered from the phone, and an automation created, triggered and reviewed. It is recorded from the actual terminal and UI and composed in code in [`tools/promo-video`](tools/promo-video).
